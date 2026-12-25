@@ -21,6 +21,7 @@
 #define ASM_NAME(n) ASM_STR2(__USER_LABEL_PREFIX__) n
 #define ALIGN(n) __attribute__((aligned(n)))
 u8 hw_sprite_ram[0x80000] ALIGN(4096);
+u16 hw_sprite_list[0x1000] ALIGN(32) = { 0x8000 };
 u8 hw_color_ram[0x40000] ALIGN(32);
 u8 hw_video_reg[0x100] ALIGN(32);
 u8 hw_sound_reg[0x220] ALIGN(32);
@@ -282,6 +283,14 @@ static void video_dma_run(void) {
     }
 }
 
+static void hw_copy(u16* dst, u8* src, u32 bytes) {
+    u32* d = (u32*)dst;
+    u32* s = (u32*)src;
+    for (bytes /= 4; bytes; bytes--) {
+        *d++ = *s++;
+    }
+}
+
 static void vblank_interrupt(void) {
     BGW* bgw;
 
@@ -293,6 +302,7 @@ static void vblank_interrupt(void) {
     *(u16*)(IO_REG + 8) = coin_out_latch | 0xC000;
     screen_window_regs_update();
     sprite_dma_start();
+    hw_copy(hw_sprite_list, hw_sprite_ram, sizeof(hw_sprite_list));
     scroll_layers_finalize_frame();
     zoom_regs_update();
     if (!Cd_Error_Flag) {
@@ -462,6 +472,7 @@ static s32 cg_find_frame(void) {
 
 static void cg_load_group(s32 group) {
     u32 page;
+    plat_fighter(group);
     for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1]; page++) {
         if (cg_page_frame[page] == 0) {
             s32 f = cg_find_frame();

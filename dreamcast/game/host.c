@@ -1,12 +1,13 @@
 /*
  * HOST.C  the game on a Linux PC, without a screen: a test bench
  *
- *     game <frames> [-i script] [-d dir from to] [-c colours.bin] [-m prefix from to]
+ *     game <frames> [-i script] [-d dir from to] [-g gfx.bin [-q] [-p dir step from to] [-s]] [-m prefix from to]
  *
  * Prints one line per frame: the state numbers and a checksum of each video RAM taken as 16-bit words, so that a
  * big-endian and a little-endian build give the same text. -d writes the RAMs of a range of frames (big-endian words).
- * -i: lines "frame p1 p2 system p34" (hex but the frame, pressed bits set: the four input words), each valid until the next. -c: the graphics SIMMs, for the
- * colour DMA.
+ * -i: lines "frame p1 p2 system p34" (hex but the frame, pressed bits set: the four input words), each valid until the next. -g: the graphics
+ * SIMMs, so that colours and pictures work: -p writes a picture every step frames, -q also draws with
+ * video.c and compares, -s says what each frame and transfer uses.
  */
 
 #include <stdio.h>
@@ -20,13 +21,17 @@
 #include "structs.h"
 #include "work.h"
 #include "hw.h"
+#include "soft.h"
+#include "video.h"
 
 static u32 frames_wanted;
 static FILE* script;
 static u32 script_at[5] = { 0xFFFFFFFF };
 static const char* dump_dir;
 static u32 dump_from, dump_to;
-static FILE* colours;
+static s32 has_rom, stats, quads;
+static const char* pic_dir;
+static u32 pic_step, pic_from, pic_to;
 static u32 dma_sum = 1, dma_count;
 
 static ucontext_t contexts[9], *running = &contexts[8];
@@ -124,6 +129,12 @@ void __ubsan_handle_out_of_bounds(BOUNDS* at, u32 index) {
     }
 }
 
+void plat_fighter(u32 group) {
+    if (quads) {
+        video_fighter(group);
+    }
+}
+
 static const char* cg_file;
 void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
     static FILE* f;
@@ -145,19 +156,36 @@ void plat_vblank_wait(void) {
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src) {
     dma_sum = mix(mix(mix(dma_sum, ctrl), dst), src);
     dma_count++;
+    if (has_rom) {
+        u32 n = soft_chr_dma(ctrl, dst, src);
+        if (quads) {
+            video_chr_dma(ctrl, dst, src);
+        }
+        if (stats) {
+            fprintf(stderr, "CD %u cmd%u src %07x dst %06x tiles %u packed %u\n", hw_frame, ctrl >> 21 & 7, src, dst << 3, ((ctrl & 0x1FFFFF) + 32) >> 5, n);
+        }
+    }
 }
 
-/* fade: per channel, bit 6 on, bit 5 towards white, bits 0-4 the level; not worked out yet, so a plain copy */
+/* fade: per channel, bit 6 on, bit 5 towards white, bits 0-4 the level */
 void plat_color_dma(u32 src, u32 dst, u32 count, u32 fade) {
-    u8 be[2];
     dma_sum = mix(mix(mix(mix(dma_sum, src), dst), count), fade);
     dma_count++;
-    if (colours) {
-        fseek(colours, src * 2 - 0x400000, SEEK_SET);
-        for (; count; count--, dst++) {
-            if (fread(be, 1, 2, colours) == 2 && dst < 0x20000) {
-                ((u16*)hw_color_ram)[dst] = be[0] << 8 | be[1];
+    if (has_rom) {
+        soft_color_dma(src, dst, count, fade);
+        if (quads) {
+            static u8 want[sizeof(hw_color_ram)];
+            memcpy(want, hw_color_ram, sizeof(want));
+            for (u32 i = 0; i < count; i++) {
+                ((u16*)hw_color_ram)[(dst + i) & 0x1FFFF] = 0x1234;
             }
+            video_color_dma(src, dst, count, fade);
+            if (memcmp(want, hw_color_ram, sizeof(want))) {
+                plat_fatal("video.c's colour DMA differs");
+            }
+        }
+        if (stats) {
+            fprintf(stderr, "PD %u src %07x dst %05x colours %u fade %06x\n", hw_frame, src, dst, count, fade);
         }
     }
 }
@@ -175,6 +203,7 @@ static void ram_dump(void) {
     fclose(f);
 }
 
+static u32 bad_count;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
     alarm(5);        /* a frame that never ends */
@@ -187,6 +216,30 @@ void plat_frame(void) {
         dump("ss", hw_ss_ram, sizeof(hw_ss_ram));
         dump("vid", hw_video_reg, sizeof(hw_video_reg));
         dump("ssr", hw_ss_reg, sizeof(hw_ss_reg));
+    }
+    if (has_rom && hw_frame >= pic_from && hw_frame <= pic_to) {
+        char name[300];
+        s32 want = pic_dir && hw_frame % pic_step == 0;
+        snprintf(name, sizeof(name), "%s/%05u.ppm", pic_dir, hw_frame);
+        if (want || stats || quads) {
+            soft_draw(want ? name : 0, stats);
+        }
+        if (quads) {
+            u32 any, far;
+            char bad[300];
+            u32 loads = video_stats.page_loads, backs = video_stats.page_backs, scanned = video_stats.scanned;
+            video_draw();
+            snprintf(bad, sizeof(bad), "%s/%05u-bad.ppm", pic_dir, hw_frame);
+            vbench_compare(soft_out, &any, &far, 0);
+            if (far && pic_dir && ++bad_count <= 12) {
+                soft_draw(name, 0);
+                vbench_compare(soft_out, &any, &far, bad);
+            }
+            fprintf(stderr, "VD %u G%d.%d.%d.%d differ %u far %u quads %u tiles %u unpacked %u palettes %u loads %u backs %u scanned %u evictions %u lost %u\n", hw_frame,
+                    G_No0, G_No1, G_No2, G_No3, any, far, video_stats.quads, video_stats.tiles, video_stats.unpacked, video_stats.palettes, loads, backs,
+                    scanned, video_stats.atlas_evictions, video_stats.lost);
+            video_stats.page_loads = video_stats.page_backs = video_stats.scanned = 0;
+        }
     }
     if (ram_prefix && hw_frame >= ram_from && hw_frame <= ram_to) {
         ram_dump();
@@ -229,8 +282,19 @@ int main(int argc, char** argv) {
             ram_to = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-i")) {
             script = fopen(argv[++i], "r");
-        } else if (!strcmp(argv[i], "-c")) {
-            colours = fopen(argv[++i], "rb");
+        } else if (!strcmp(argv[i], "-g")) {
+            soft_open(argv[++i]);
+            has_rom = 1;
+            pic_to = ~0u;
+        } else if (!strcmp(argv[i], "-q")) {
+            quads = 1;
+        } else if (!strcmp(argv[i], "-s")) {
+            stats = 1;
+        } else if (!strcmp(argv[i], "-p")) {
+            pic_dir = argv[++i];
+            pic_step = atoi(argv[++i]);
+            pic_from = atoi(argv[++i]);
+            pic_to = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-d")) {
             dump_dir = argv[++i];
             dump_from = atoi(argv[++i]);
@@ -241,6 +305,7 @@ int main(int argc, char** argv) {
     signal(SIGFPE, on_signal);
     signal(SIGALRM, on_signal);
     alarm(5);
+    video_init();
     hw_init();
     reset_entry();
     return 0;

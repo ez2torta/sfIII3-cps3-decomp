@@ -1,0 +1,793 @@
+/*
+ * VIDEO.C  the CPS3 picture out of textured quads
+ *
+ * The arcade unpacks graphics into 8 MB of character RAM and gives every 16x16 tile any of 2048 palettes. Neither fits
+ * the PowerVR, so a character DMA is only noted down here: a tile is unpacked when a frame first shows it, from the
+ * compressed graphics kept in memory by pages, into an atlas that has the tile's palette among its colours.
+ * The order of the sprite list is the depth of the quads. See video.h for the back end that draws them.
+ */
+
+#include "hw.h"
+#include "video.h"
+
+#define ALIGN(n) __attribute__((aligned(n)))
+#define NONE 0xFFFF
+#define TILES 0x8000
+
+VIDEO_STATS video_stats;
+static u32 now = 8;     /* frame number, for the least recently used */
+
+/* ---- compressed graphics by pages */
+
+static u8 frame_mem[GFX_FRAMES][GFX_PAGE] ALIGN(32);
+static u16 frame_page[GFX_FRAMES];
+static u32 frame_used[GFX_FRAMES];
+static u16 page_frame[GFX_PAGES];
+static u32 page_tick = 1;
+static u16 spare_page[GFX_SPARE];
+static u32 spare_used[GFX_SPARE];
+
+static s32 frame_oldest(void) {
+    s32 i, f = 0;
+    for (i = 1; i < GFX_FRAMES; i++) {
+        if (frame_used[i] < frame_used[f]) {
+            f = i;
+        }
+    }
+    return f;
+}
+
+/* a frame for a page: what it had goes to the oldest place of the spare memory */
+static s32 frame_take(u32 page) {
+    s32 f = frame_oldest(), i, s = 0;
+    if (frame_page[f] != NONE) {
+        for (i = 1; i < GFX_SPARE; i++) {
+            if (spare_used[i] < spare_used[s]) {
+                s = i;
+            }
+        }
+        spare_page[s] = frame_page[f];
+        spare_used[s] = frame_used[f];
+        vb_spare_put(s, frame_mem[f]);
+        page_frame[frame_page[f]] = NONE;
+    }
+    frame_page[f] = page;
+    page_frame[page] = f;
+    frame_used[f] = ++page_tick;
+    return f;
+}
+
+static s32 spare_find(u32 page) {
+    s32 s;
+    for (s = 0; s < GFX_SPARE; s++) {
+        if (spare_page[s] == page) {
+            return s;
+        }
+    }
+    return -1;
+}
+
+/* make room for up to count pages from page on, and read them in one go */
+static void pages_load(u32 page, u32 count) {
+    static u8* to[GFX_FRAMES];
+    u32 i;
+    for (i = 0; i < count; i++) {
+        to[i] = frame_mem[frame_take(page + i)];
+    }
+    video_stats.page_loads += count;
+    vb_page_read(page, count, to);
+}
+
+static const u8* page_get(u32 page) {
+    if (page >= GFX_PAGES) {
+        plat_fatal("graphics past the end of the ROM");
+    }
+    if (page_frame[page] == NONE) {
+        s32 s = spare_find(page);
+        if (s < 0) {
+            pages_load(page, 1);
+        } else {
+            static u8 swap[GFX_PAGE] ALIGN(32);
+            s32 f, i;
+            vb_spare_get(s, swap);
+            spare_page[s] = NONE;
+            spare_used[s] = 0;
+            f = frame_take(page);
+            for (i = 0; i < GFX_PAGE / 4; i++) {
+                ((u32*)frame_mem[f])[i] = ((u32*)swap)[i];
+            }
+            video_stats.page_backs++;
+        }
+    }
+    frame_used[page_frame[page]] = ++page_tick;
+    return frame_mem[page_frame[page]];
+}
+
+void video_preload(u32 first, u32 count) {
+    u32 end = first + count, n;
+    s32 s;
+    while (first < end) {
+        if (page_frame[first] != NONE) {
+            frame_used[page_frame[first++]] = ++page_tick;
+            continue;
+        }
+        if ((s = spare_find(first)) >= 0) {
+            spare_used[s] = ++page_tick;
+            first++;
+            continue;
+        }
+        for (n = 1; first + n < end && n < 32 && page_frame[first + n] == NONE && spare_find(first + n) < 0; n++) {
+        }
+        pages_load(first, n);
+        first += n;
+    }
+}
+
+/* where each fighter's graphics are: first page and how many (Gouki without Shin Gouki's) */
+static const u16 fighter_pages[20][2] = {
+    { 652, 77 }, { 1204, 65 }, { 512, 43 },  { 343, 54 },  { 768, 54 }, { 886, 75 },  { 256, 87 },  { 1280, 58 }, { 1338, 38 }, { 1156, 48 },
+    { 343, 79 }, { 512, 57 },  { 512, 73 },  { 652, 112 }, { 512, 106 }, { 960, 61 }, { 822, 55 },  { 1024, 87 }, { 423, 62 },  { 1112, 44 },
+};
+/* what most matches use: hit marks, dust, shadows, gauges, names */
+static const u16 common_pages[][2] = { { 1376, 1 }, { 1394, 1 }, { 1397, 3 }, { 1421, 4 }, { 1430, 2 }, { 1433, 4 }, { 1485, 2 }, { 1959, 3 } };
+
+void video_fighter(u32 group) {
+    u32 i;
+    for (i = 0; i < sizeof(common_pages) / sizeof(common_pages[0]); i++) {
+        video_preload(common_pages[i][0], common_pages[i][1]);
+    }
+    if (group < 20) {
+        video_preload(fighter_pages[group][0], fighter_pages[group][1]);
+    }
+}
+
+/* ---- what each tile of character RAM holds */
+
+#define STREAMS 12288
+typedef struct {
+    u32 src, dict;          /* byte offsets in the ROM */
+    u16 first, count;       /* tiles */
+    u16 live;               /* how many still hold this */
+    u16 next;               /* free list */
+} STREAM;
+static STREAM stream[STREAMS];
+static u16 stream_free;
+static u16 tile_stream[TILES];
+static u32 dict_now;
+
+/* the unpacker's state at the start of each block of 16 tiles, for the streams longer than that */
+typedef struct {
+    u32 src;
+    u16 owner;
+    u8 last, run;
+    u16 second;             /* the other half of a pair, or 0x100 */
+} RESUME;
+static RESUME resume[TILES / 16 + 1];
+
+/* cached copies: slot = atlas * 256 + n */
+static u16 tile_slot[TILES];        /* first copy of a tile */
+static u16 slot_next[ATLASES * 256];
+static u16 slot_pal[ATLASES * 256];
+static u16 slot_tile[ATLASES * 256];
+
+static void tile_forget(u32 tile) {
+    u32 s;
+    for (s = tile_slot[tile]; s != NONE; s = slot_next[s]) {
+        slot_tile[s] = NONE;
+    }
+    tile_slot[tile] = NONE;
+}
+
+/* Unpack n bytes of 6 bit graphics: 80-FF are pairs from the dictionary, 40-7F repeat the last colour. out may be 0. */
+static void unpack(RESUME* r, u32 dict, u8* out, u32 n) {
+    const u8* d = page_get(dict / GFX_PAGE) + dict % GFX_PAGE;
+    const u8* p = page_get(r->src / GFX_PAGE) + r->src % GFX_PAGE;
+    const u8* end = p + (GFX_PAGE - r->src % GFX_PAGE);
+    const u8* start = p;
+    u32 src = r->src, last = r->last, run = r->run, second = r->second, c, k;
+    static u8 dict_copy[256];
+    static u32 dict_of = ~0u;
+    if (dict_of != dict) {
+        for (k = 0; k < 256; k++) {
+            if (dict % GFX_PAGE + k == GFX_PAGE) {
+                d = page_get(dict / GFX_PAGE + 1) - k;
+                d -= dict % GFX_PAGE + k - GFX_PAGE;
+            }
+            dict_copy[k] = d[k];
+        }
+        dict_of = dict;
+        p = page_get(src / GFX_PAGE) + src % GFX_PAGE;
+        end = p + (GFX_PAGE - src % GFX_PAGE);
+        start = p;
+    }
+    d = dict_copy;
+    for (;;) {
+        if (run) {
+            k = run < n ? run : n;
+            run -= k;
+            n -= k;
+            if (out) {
+                do {
+                    *out++ = last;
+                } while (--k);
+            }
+        }
+        if (n == 0) {
+            break;
+        }
+        if (second != 0x100) {
+            c = second;
+            second = 0x100;
+        } else {
+            if (p == end) {
+                src += p - start;
+                start = p = page_get(src / GFX_PAGE);
+                end = p + GFX_PAGE;
+            }
+            c = *p++;
+            if (c & 0x80) {
+                const u8* e = d + (c & 0x7F) * 2;
+                c = e[0];
+                second = e[1];
+            }
+        }
+        if (c & 0x40) {
+            run = (c & 0x3F) + 1;
+        } else {
+            last = c & 0x3F;
+            if (out) {
+                *out++ = last;
+            }
+            n--;
+        }
+    }
+    r->src = src + (p - start);
+    r->last = last;
+    r->run = run;
+    r->second = second;
+}
+
+/* note where each block of a long stream starts */
+static void stream_scan(u32 id) {
+    STREAM* s = &stream[id];
+    RESUME r = { s->src, 0, 0, 0, 0x100 };
+    u32 i;
+    for (i = 0; i * 16 < s->count; i++) {
+        r.owner = id;
+        resume[(s->first >> 4) + i] = r;
+        if ((i + 1) * 16 < s->count) {
+            unpack(&r, s->dict, 0, 4096);
+        }
+    }
+    video_stats.scanned += s->count;
+}
+
+void video_chr_dma(u32 ctrl, u32 dst, u32 src) {
+    u32 cmd = ctrl >> 21 & 7, first = dst >> 5, count = ((ctrl & 0x1FFFFF) + 32) >> 5, ofs = (src << 1) - 0x400000, i, id, old;
+    STREAM* s;
+    if (cmd == 4) {
+        dict_now = ofs;
+        return;
+    }
+    if (cmd != 2 || dst & 31 || count == 0 || first + count > TILES) {
+        plat_warn("character DMA not supported", ctrl);
+        return;
+    }
+    old = tile_stream[first];
+    if (old != NONE) {
+        s = &stream[old];
+        if (s->src == ofs && s->dict == dict_now && s->first == first && s->count == count && s->live == count) {
+            return;         /* it is there already */
+        }
+    }
+    id = stream_free;
+    if (id == NONE) {
+        plat_fatal("too many character DMA streams");
+    }
+    s = &stream[id];
+    stream_free = s->next;
+    s->src = ofs;
+    s->dict = dict_now;
+    s->first = first;
+    s->count = s->live = count;
+    for (i = first; i < first + count; i++) {
+        old = tile_stream[i];
+        if (old != NONE && --stream[old].live == 0) {
+            stream[old].next = stream_free;
+            stream_free = old;
+        }
+        tile_stream[i] = id;
+        if (tile_slot[i] != NONE) {
+            tile_forget(i);
+        }
+    }
+    if (count > 16) {
+        stream_scan(id);
+    }
+}
+
+/* fade: for red, green and blue, bit 6 on, bit 5 towards white, bits 0-4 the level */
+static u32 fade_one(u32 c, u32 f) {
+    if (f & 0x40) {
+        c = f & 0x20 ? (((c ^ 31) * (~f & 31)) >> 5) ^ 31 : c * (f & 31) >> 5;
+    }
+    return c;
+}
+
+void video_color_dma(u32 src, u32 dst, u32 count, u32 fade) {
+    u16* ram = (u16*)hw_color_ram;
+    u32 p = (src << 1) - 0x400000;
+    const u8* s = 0;
+    static u8 r[32], g[32], b[32];
+    u32 i;
+    for (i = 0; i < 32; i++) {
+        r[i] = fade_one(i, fade >> 24);
+        g[i] = fade_one(i, fade >> 16);
+        b[i] = fade_one(i, fade);
+    }
+    for (; count; count--, dst++, p += 2) {
+        u32 v;
+        if (s == 0 || p % GFX_PAGE == 0) {
+            s = page_get(p / GFX_PAGE);
+        }
+        v = s[p % GFX_PAGE] << 8 | s[p % GFX_PAGE + 1];
+        ram[dst & 0x1FFFF] = (v & 0x8000) | r[v & 31] | g[v >> 5 & 31] << 5 | b[v >> 10 & 31] << 10;
+    }
+}
+
+/* the last blocks unpacked */
+#define BLOCKS 16
+static u8 block_mem[BLOCKS][4096] ALIGN(32);
+static struct { u32 src, first, used; u16 id; } block[BLOCKS];
+static u32 block_tick;
+
+static const u8* tile_pixels(u32 tile) {
+    u32 id = tile_stream[tile], at, first, i, old = 0, n;
+    STREAM* s;
+    RESUME r;
+    if (id == NONE) {
+        return 0;
+    }
+    s = &stream[id];
+    at = tile - s->first;
+    first = at & ~15;
+    for (i = 0; i < BLOCKS; i++) {
+        if (block[i].used && block[i].id == id && block[i].src == s->src && block[i].first == first) {
+            block[i].used = ++block_tick;
+            return block_mem[i] + (at - first) * 256;
+        }
+        if (block[i].used < block[old].used) {
+            old = i;
+        }
+    }
+    if (s->count > 16) {
+        if (resume[(s->first + first) >> 4].owner != id) {
+            stream_scan(id);        /* another stream has shared a block with this one */
+        }
+        r = resume[(s->first + first) >> 4];
+    } else {
+        RESUME begin = { s->src, 0, 0, 0, 0x100 };
+        r = begin;
+    }
+    n = s->count - first < 16 ? s->count - first : 16;
+    unpack(&r, s->dict, block_mem[old], n * 256);
+    video_stats.unpacked += n;
+    block[old].id = id;
+    block[old].src = s->src;
+    block[old].first = first;
+    block[old].used = ++block_tick;
+    return block_mem[old] + (at - first) * 256;
+}
+
+/* ---- atlases */
+
+typedef struct {
+    u16 pal[4];             /* palette in each quarter of the colours, or NONE */
+    u16 fill;               /* tiles given out */
+    u32 used;
+    u32 checked[4];         /* frame in which the colours were last compared */
+    u16 colour[4][64];      /* as sent */
+} ATLAS;
+static ATLAS atlas[ATLASES];
+static u8 pal_home[PAL_SHADOW + 1];     /* atlas * 4 + quarter where a palette's next tile goes; valid if pal_has */
+static u8 pal_has[PAL_SHADOW + 1];
+
+static void atlas_empty(u32 a) {
+    u32 i, t, s;
+    u16* link;
+    for (i = 0; i < atlas[a].fill; i++) {
+        t = slot_tile[a * 256 + i];
+        if (t == NONE) {
+            continue;
+        }
+        for (link = &tile_slot[t]; *link != a * 256 + i; link = &slot_next[*link]) {
+        }
+        *link = slot_next[a * 256 + i];
+        slot_tile[a * 256 + i] = NONE;
+    }
+    for (i = 0; i < 4; i++) {
+        s = atlas[a].pal[i];
+        if (s != NONE && pal_has[s] && pal_home[s] == a * 4 + i) {
+            pal_has[s] = 0;
+        }
+        atlas[a].pal[i] = NONE;
+    }
+    atlas[a].fill = 0;
+}
+
+/* a quarter of an atlas with room for one more tile of this palette, or -1 */
+static s32 home_for(u32 pal) {
+    s32 a, i, best = -1;
+    if (pal_has[pal] && atlas[pal_home[pal] >> 2].fill < 256) {
+        return pal_home[pal];
+    }
+    /* an atlas in use with a free quarter and a good part of its room left */
+    for (a = 0; a < ATLASES && best < 0; a++) {
+        if (atlas[a].used + 3 > now && atlas[a].fill < 160) {
+            for (i = 0; i < 4; i++) {
+                if (atlas[a].pal[i] == NONE) {
+                    best = a * 4 + i;
+                    break;
+                }
+            }
+        }
+    }
+    if (best < 0) {
+        for (a = 1, i = 0; a < ATLASES; a++) {
+            if (atlas[a].used < atlas[i].used) {
+                i = a;
+            }
+        }
+        if (atlas[i].used + 3 > now) {
+            return -1;          /* the frames still on their way to the screen use them all */
+        }
+        if (atlas[i].fill) {
+            video_stats.atlas_evictions++;
+        }
+        atlas_empty(i);
+        best = i * 4;
+    }
+    a = best >> 2;
+    atlas[a].pal[best & 3] = pal;
+    atlas[a].checked[best & 3] = 0;
+    pal_home[pal] = best;
+    pal_has[pal] = 1;
+    return best;
+}
+
+/* The arcade's shadows choose, for what is under them, the colour that is 0x8000 further on; each stage loads there its
+   colours as they look in the shade. Here the shadow multiplies, by what those are on average to the ones they darken. */
+static u16 layer_pals[256];
+static u32 layer_pal_count, shade_done;
+static u16 shade = 0x3DEF;
+
+static void shade_find(void) {
+    u32 sum[3] = { 0, 0, 0 }, dark[3] = { 0, 0, 0 }, i, j, k;
+    for (i = 0; i < layer_pal_count; i++) {
+        const u16* c = (const u16*)hw_color_ram + layer_pals[i] * 64;
+        for (j = 1; j < 64; j++) {
+            if (c[j] & 0x7FFF && c[j + 0x8000] & 0x7FFF) {
+                for (k = 0; k < 3; k++) {
+                    sum[k] += c[j] >> (5 * k) & 31;
+                    dark[k] += c[j + 0x8000] >> (5 * k) & 31;
+                }
+            }
+        }
+    }
+    if (sum[0] && sum[1] && sum[2]) {
+        for (k = 0, shade = 0; k < 3; k++) {
+            /* the chip's colours were rounded down: half a level more in each */
+            u32 v = (dark[k] * 62 + sum[k]) / (sum[k] * 2);
+            shade |= (v > 31 ? 31 : v) << (5 * k);
+        }
+    }
+}
+
+/* send the colours if they changed since the last time */
+static void colours_check(u32 a, u32 sub) {
+    ATLAS* t = &atlas[a];
+    const u32* ram;
+    u32* had = (u32*)t->colour[sub];
+    u32 i, first = t->checked[sub] == 0;
+    if (t->checked[sub] == now) {
+        return;
+    }
+    t->checked[sub] = now;
+    if (t->pal[sub] == PAL_SHADOW) {
+        if (shade_done != now) {
+            shade_done = now;
+            shade_find();
+        }
+        if (first || t->colour[sub][1] != shade) {
+            for (i = 0; i < 64; i++) {
+                t->colour[sub][i] = i & 1 ? shade : 0x7FFF;
+            }
+            vb_palette(a, sub, t->colour[sub], 1);
+        }
+        return;
+    }
+    ram = (const u32*)(hw_color_ram + t->pal[sub] * 128);
+    for (i = 0; i < 32 && ram[i] == had[i]; i++) {
+    }
+    if (i < 32 || first) {
+        for (i = 0; i < 32; i++) {
+            had[i] = ram[i];
+        }
+        vb_palette(a, sub, t->colour[sub], 0);
+        video_stats.palettes++;
+    }
+}
+
+/* the slot of a tile in a palette, unpacking it if needed; -1: nothing to draw */
+static s32 slot_get(u32 tile, u32 pal) {
+    u32 s;
+    s32 q;
+    const u8* p;
+    tile &= TILES - 1;
+    for (s = tile_slot[tile]; s != NONE; s = slot_next[s]) {
+        if (slot_pal[s] == pal) {
+            break;
+        }
+    }
+    if (s == NONE) {
+        p = tile_pixels(tile);
+        if (!p) {
+            return -1;
+        }
+        q = home_for(pal);
+        if (q < 0) {
+            video_stats.lost++;
+            return -1;
+        }
+        s = (q >> 2) * 256 + atlas[q >> 2].fill++;
+        slot_pal[s] = pal;
+        slot_tile[s] = tile;
+        slot_next[s] = tile_slot[tile];
+        tile_slot[tile] = s;
+        vb_tile(s >> 8, s & 255, p, q & 3);
+        video_stats.tiles++;
+    }
+    atlas[s >> 8].used = now;
+    {
+        u32 sub;
+        for (sub = 0; atlas[s >> 8].pal[sub] != pal; sub++) {
+        }
+        colours_check(s >> 8, sub);
+    }
+    return s;
+}
+
+static u32 palette_of(u32 attr, u32 is64, s32 alpha) {
+    if (alpha) {
+        if (is64) {
+            plat_warn("blend of 64 colours", attr);
+        }
+        return PAL_SHADOW;
+    }
+    return is64 ? attr & 0x1FF : (attr & 0x1FF) << 2 & 0x7FF;
+}
+
+/* ---- the sprite list */
+
+#define VREG(o) (*(u16*)(hw_video_reg + (o)))
+static s32 view_w, view_h;
+
+/* the lines from y0 to y1 of a scroll layer */
+static void draw_layer(const u16* r, s32 y0, s32 y1) {
+    u32 sy = r[1] + 4, map = (r[4] & 0x7F) << 12, table = (r[4] >> 8 & 0x7F) << 12;
+    u32 mirror = r[3] & 0x800 ? 63 : 0, turn = r[3] & 0x400 ? 0x3FF : 0;
+    s32 y, next, x, s;
+    u32 pal, last = NONE, i;
+    if (!(r[3] & 0x8000)) {
+        return;
+    }
+    for (y = y0; y < y1; y = next) {
+        u32 line = ((y + sy) & 0x3FF) ^ turn, sx = r[0], row = (line / 16 + 1) & 63, top;
+        /* lines that show the same row of tiles with the same scroll go together */
+        next = y + (turn ? line % 16 + 1 : 16 - line % 16);
+        if (next > y1) {
+            next = y1;
+        }
+        if (r[3] & 0x4000) {
+            const u16* t = (const u16*)(hw_sprite_ram + table);
+            u32 add = t[((line + 16) & 0x3FF) * 2] & 0x3FF;
+            for (x = y + 1; x < next; x++) {
+                if ((t[((((x + sy) & 0x3FF) ^ turn) + 16 & 0x3FF) * 2] & 0x3FF) != add) {
+                    next = x;
+                }
+            }
+            sx += add;
+        }
+        top = turn ? line % 16 - (next - y - 1) : line % 16;
+        for (x = -(s32)(sx % 16); x < view_w; x += 16) {
+            u32 col = ((x + sx) / 16 & 63) ^ mirror, a, flip;
+            const u16* c = (const u16*)(hw_sprite_ram + map + row * 256 + col * 4);
+            a = c[1];
+            pal = palette_of(a, a & 0x200, a & 0x400);
+            if (pal != last && pal < 512) {
+                last = pal;
+                for (i = 0; i < layer_pal_count && layer_pals[i] != pal; i++) {
+                }
+                if (i == layer_pal_count && i < 256) {
+                    layer_pals[layer_pal_count++] = pal;
+                }
+            }
+            s = slot_get(c[0] >> 1, pal);
+            if (s < 0) {
+                continue;
+            }
+            flip = (a & 0x1000 ? FLIP_X : 0) ^ (mirror ? FLIP_X : 0);
+            if (a & 0x800) {
+                flip |= FLIP_Y;
+                vb_quad(s >> 8, s & 255, 16 - top - (next - y), next - y, x, y, 16, next - y, flip, !!(a & 0x400));
+            } else {
+                vb_quad(s >> 8, s & 255, top, next - y, x, y, 16, next - y, flip, !!(a & 0x400));
+            }
+            video_stats.quads++;
+        }
+    }
+}
+
+static s32 wrap(s32 v) {
+    v &= 0x3FF;
+    return v & 0x200 ? v - 0x400 : v;
+}
+
+static void draw_sprite(const u16* l, const u16* g, const u16* e) {
+    static const u8 tiles_of[4] = { 8, 1, 2, 4 };
+    u32 a = e[1], hd = (e[4] >> 8 & 0x7F) + 1, wd = (e[4] & 0x7F) + 1, ny = tiles_of[e[5] >> 2 & 3], nx = tiles_of[e[5] & 3];
+    u32 pal, fx, fy, u, v, n = 0, xi = (wd << 16) / nx, yi = (hd << 16) / ny, xs = xi / 16, ys = yi / 16;
+    s32 x, y, w, h, alpha = (l[4] | a) >> 10 & 1, s;
+    fx = (a ^ l[4]) >> 12 & 1;
+    fy = (a ^ l[4]) >> 11 & 1;
+    /* sizes and positions with the chip's roundings: a tile that is not a whole number of dots grows a little */
+    if (xs & 0xFFFF) xs += 0x1000;
+    if (ys & 0xFFFF) ys += 0x1000;
+    w = (xs * 16 + 0x8000) >> 16;
+    h = (ys * 16 + 0x8000) >> 16;
+    x = (l[2] & 0x3FF) + (e[2] & 0x3FF) + (g[0] & 0x3FF) + 1;
+    y = (l[3] & 0x3FF) + (e[3] & 0x3FF) + (g[1] & 0x3FF) + hd / 2;
+    if (fx) {
+        x += (s32)((nx - 1) * xi >> 16) - (s32)(wd / 2);
+    } else {
+        x += (s32)(wd / 2) - (s32)(nx * xi >> 16);
+    }
+    if (fy) {
+        y -= (ny - 1) * yi >> 16;
+    }
+    pal = palette_of(l[4] & 0x2000 ? l[4] : a, (l[4] & 0x4000 ? l[4] : a) & 0x200, alpha);
+    for (u = 0; u < nx; u++) {
+        s32 px = wrap(x + (fx ? -(s32)(u * xi >> 16) : (s32)(u * xi >> 16)));
+        if (px >= view_w || px + w <= 0) {
+            n += ny;
+            continue;
+        }
+        for (v = 0; v < ny; v++, n++) {
+            s32 py = wrap(0x3FF - 17 - (y + (fy ? (s32)(v * yi >> 16) : -(s32)(v * yi >> 16))));
+            if (py >= view_h || py + h <= 0) {
+                continue;
+            }
+            s = slot_get((e[0] >> 1) + n, pal);
+            if (s >= 0 && w > 0 && h > 0) {
+                vb_quad(s >> 8, s & 255, 0, 16, px, py, w, h, (fx ? FLIP_X : 0) | (fy ? FLIP_Y : 0), alpha);
+                video_stats.quads++;
+            }
+        }
+    }
+}
+
+/* ---- the text layer */
+
+static u32 char_seen[512], char_pal_seen[32];
+static u16 char_had[512][32];
+static u16 char_pal_had[32][16];
+
+static void draw_text(void) {
+    const u16* cell = (const u16*)hw_ss_ram;
+    s32 x, y;
+    u32 i;
+    for (y = 0; y < 28; y++, cell += 32) {
+        for (x = 0; x < 48; x++, cell += 2) {
+            u32 no = (cell[0] & 0xFF) | (cell[1] & 1) << 8, pal = cell[1] >> 1 & 31;
+            const u16* p = (const u16*)(hw_ss_ram + 0x8000) + no * 32;
+            static u8 blank[512];
+            if (char_seen[no] != now) {
+                u32 any = 0, changed = char_seen[no] == 0;
+                char_seen[no] = now;
+                for (i = 0; i < 32; i++) {
+                    any |= p[i] & 0xFF;
+                    if (char_had[no][i] != p[i]) {
+                        char_had[no][i] = p[i];
+                        changed = 1;
+                    }
+                }
+                blank[no] = any == 0;
+                if (changed && any) {
+                    vb_char(no, p);
+                }
+            }
+            if (blank[no]) {
+                continue;
+            }
+            if (char_pal_seen[pal] != now) {
+                const u16* c = (const u16*)hw_color_ram + 0x1FE00 + pal * 16;
+                u32 changed = char_pal_seen[pal] == 0;
+                char_pal_seen[pal] = now;
+                for (i = 0; i < 16; i++) {
+                    if (char_pal_had[pal][i] != c[i]) {
+                        char_pal_had[pal][i] = c[i];
+                        changed = 1;
+                    }
+                }
+                if (changed) {
+                    vb_char_palette(pal, c);
+                }
+            }
+            vb_char_quad(no, pal, x * 8, y * 8, (cell[1] & 0x80 ? FLIP_X : 0) | (cell[1] & 0x40 ? FLIP_Y : 0));
+            video_stats.quads++;
+        }
+    }
+}
+
+void video_draw(void) {
+    const u16* l = hw_sprite_list;
+    u32 zx = VREG(0x6E) & 0xFF, zy = VREG(0x7E) & 0xFF, i, j;
+    now++;
+    layer_pal_count = 0;
+    video_stats.quads = video_stats.palettes = video_stats.tiles = video_stats.unpacked = 0;
+    zx = zx > 128 ? 128 : zx < 1 ? 64 : zx;
+    zy = zy > 128 ? 128 : zy < 1 ? 64 : zy;
+    view_w = (384 * zx + 32) >> 6;
+    view_h = (224 * zy + 32) >> 6;
+    vb_begin(zx, zy, *(u16*)hw_color_ram);
+    for (i = 0; i < 0x200 && !(l[0] & 0x8000); i++, l += 8) {
+        const u16* g = (const u16*)(hw_video_reg + (l[0] >> 12 & 7) * 4);
+        const u16* e = (const u16*)(hw_sprite_ram + ((l[1] & 0x7FF0) >> 4) * 256);
+        for (j = l[0] & 0x1FF; j; j--, e += 8) {
+            if (!(e[5] & 0xC)) {
+                continue;
+            }
+            if (e[5] & 3) {
+                draw_sprite(l, g, e);
+            } else {
+                /* a band of a scroll layer, from its bottom line up; it may wrap round the 1024 lines */
+                s32 h = (e[4] >> 8 & 0x7F) + 1, y0 = wrap(-(s32)((e[3] & 0x3FF) + (g[1] & 0x3FF)) - 19), y1 = y0 + h;
+                if (y0 < 0) y0 = 0;
+                if (y1 > view_h) y1 = view_h;
+                if (y0 < y1) {
+                    draw_layer((const u16*)(hw_video_reg + 0x20 + (e[5] >> 4 & 3) * 16), y0, y1);
+                }
+            }
+        }
+    }
+    draw_text();
+    vb_end();
+}
+
+void video_init(void) {
+    u32 i;
+    for (i = 0; i < GFX_FRAMES; i++) {
+        frame_page[i] = NONE;
+    }
+    for (i = 0; i < GFX_SPARE; i++) {
+        spare_page[i] = NONE;
+    }
+    for (i = 0; i < GFX_PAGES; i++) {
+        page_frame[i] = NONE;
+    }
+    for (i = 0; i < TILES; i++) {
+        tile_stream[i] = tile_slot[i] = NONE;
+    }
+    for (i = 0; i < STREAMS; i++) {
+        stream[i].next = i + 1 < STREAMS ? i + 1 : NONE;
+    }
+    for (i = 0; i <= TILES / 16; i++) {
+        resume[i].owner = NONE;
+    }
+    for (i = 0; i < ATLASES; i++) {
+        atlas[i].pal[0] = atlas[i].pal[1] = atlas[i].pal[2] = atlas[i].pal[3] = NONE;
+    }
+    for (i = 0; i < ATLASES * 256; i++) {
+        slot_tile[i] = NONE;
+    }
+}

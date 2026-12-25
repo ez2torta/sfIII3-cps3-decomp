@@ -1,0 +1,51 @@
+/*
+ * VIDEO.H  the CPS3 picture out of textured quads (video.c), and what draws them (dc.c, or vbench.c on the PC)
+ */
+#ifndef VIDEO_H
+#define VIDEO_H
+
+#include "types.h"
+
+#define GFX_PAGE    0x8000          /* the compressed graphics are read from the disc in pages of this size */
+#define GFX_PAGES   2048
+#ifndef GFX_FRAMES
+#define GFX_FRAMES  136             /* pages in memory at once */
+#endif
+
+#ifndef GFX_SPARE
+#define GFX_SPARE   48              /* and more of them in video memory, to copy back when needed */
+#endif
+
+/* An atlas is a 256x256 picture of 256 tiles of 16x16, with 256 colours of its own: four palettes of 64.
+   Tile n of an atlas is at the position whose bits are n's, taken in turn (the PowerVR's order), y first. */
+#define ATLASES     64
+#define PAL_SHADOW  2048            /* not a palette: the tile multiplies what is under it by its colours, 31 being 1 */
+
+enum { FLIP_X = 1, FLIP_Y = 2 };
+
+void video_init(void);
+void video_chr_dma(u32 ctrl, u32 dst, u32 src);
+void video_color_dma(u32 src, u32 dst, u32 count, u32 fade);
+void video_preload(u32 first, u32 count);       /* pages to have in memory before they are needed */
+void video_fighter(u32 group);                  /* a fighter's graphics, and those that every match uses */
+void video_draw(void);                          /* the frame, from hw.h's memories */
+
+typedef struct {
+    u32 page_loads, page_backs, unpacked, scanned, tiles, palettes, quads, atlas_evictions, lost;
+} VIDEO_STATS;
+extern VIDEO_STATS video_stats;                 /* of the last frame, plus the loads since the one before */
+
+/* ---- the back end */
+void vb_page_read(u32 page, u32 count, u8* const* dst);
+void vb_spare_put(u32 n, const u8* page);
+void vb_spare_get(u32 n, u8* page);
+void vb_begin(u32 zoom_x, u32 zoom_y, u16 back);         /* zoom: 64 is 1:1, less shows less, larger */
+void vb_tile(u32 atlas, u32 n, const u8* pixels, u32 sub);              /* 256 colours of 0-63, for palette sub */
+void vb_palette(u32 atlas, u32 sub, const u16* colours, s32 shadow);    /* 64, 0BGR */
+void vb_quad(u32 atlas, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 shadow);
+void vb_char(u32 no, const u16* pixels);                /* 8x8 of 4 bits, two in each 16-bit word, left one low */
+void vb_char_palette(u32 pal, const u16* colours);      /* 16 */
+void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip);
+void vb_end(void);
+
+#endif

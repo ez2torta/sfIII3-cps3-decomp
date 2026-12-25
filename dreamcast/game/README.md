@@ -9,6 +9,9 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `kernel.c`, `hw.h` | task switch, interrupts, block allocators, EEPROM and the memory map, in C |
 | `dc.c` | the Dreamcast: KallistiOS, controls, text layer |
 | `host.c` | the same game on a PC without a screen, to check it |
+| `video.c` | the picture, as quads; the same on the PC and the console |
+| `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
+| `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
 | `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
 | `tools/` | `mkin.py` random matches, `ramlayout.py` and `ramdiff.py` compare all variables of two builds |
 
@@ -20,12 +23,25 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 `CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script.
 The results contain ROM data: do not distribute them.
 
+## Picture
+
+`video.c` turns the arcade's sprite list, scroll layers and text into textured quads. A character DMA is only noted down;
+a 16x16 tile is unpacked when a frame first shows it, into an atlas that has the tile's palette among its colours.
+On the PowerVR an atlas is a VQ texture whose 2x2 blocks are one pixel each, so its code book works as 256 colours of
+its own: a scene uses up to 50 palettes of 64, and the hardware has room for 16. `dc.c` draws the quads.
+
+`soft.c` draws the same frame pixel by pixel, from the behaviour of the video chip that MAME documents, and `vbench.c`
+draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on every frame.
+
+Known differences: a shadow multiplies the picture by the average strength of the stage's shade colours, where the
+arcade picks each colour from a table; where two shadows cross the console darkens twice.
+
 ## Memory
 
-Program, tables and work RAM take 11.1 MB of the 16; 5.6 MB are free for graphics. A fighter's patterns (6 to 17 pages
-of 32 KB) are read when the game first asks for one, normally between the selection and the match; `cg_at` in
-`kernel.c` does it, inside one frame of the game, so its logic does not notice. `CG_FRAMES` holds the two largest fighters.
-If a scene ever shows more than fit at once, the program stops with a message.
+The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
+read by 32 KB pages, the fighters' between the selection and the match. 136 graphics pages fit in main RAM and 48 more
+in video RAM. The largest pairs (Gouki and Urien) need more than that and will read the disc during the match.
+Main RAM is nearly full: about 0.5 MB is left.
 
 ## How it is checked
 

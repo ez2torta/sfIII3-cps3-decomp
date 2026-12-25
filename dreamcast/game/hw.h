@@ -11,6 +11,7 @@
 #include "types.h"
 
 extern u8 hw_sprite_ram[0x80000];
+extern u16 hw_sprite_list[0x1000];     /* the list as the sprite DMA took it: what the frame shows */
 extern u8 hw_color_ram[0x40000];
 extern u8 hw_video_reg[0x100];
 extern u8 hw_sound_reg[0x220];
@@ -81,6 +82,7 @@ extern u32 hw_frame;                /* vertical blanks since the start */
 void plat_vblank_wait(void);        /* the game is idle: return at the next vertical blank */
 void plat_frame(void);              /* the vertical blank work is done: draw, and set IO_REG for the next one */
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src);
+void plat_fighter(u32 group);                            /* a match is about to need this fighter */
 void plat_cg_read(u32 ofs, void* dst, u32 bytes);       /* from cgchar.bin */
 void plat_color_dma(u32 src, u32 dst, u32 count, u32 fade);
 void plat_fatal(const char* why);

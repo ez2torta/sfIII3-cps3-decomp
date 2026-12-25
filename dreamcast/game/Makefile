@@ -38,7 +38,7 @@ ELF = $(OUT)/game-$(HOST)
 ifeq ($(HOST),san)
 GAME_FLAGS += -fsanitize=bounds
 endif
-PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o
+PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o) $(OBJ)/plat/video.o
 STACK = $(if $(filter dc,$(HOST)),0x4000,0x20000)
 CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
 
@@ -63,13 +63,14 @@ $(ELF): $(OBJ)/game.o $(filter-out %/kernel.o,$(PLAT))
 	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(DC_ALIAS:%=-Wl,--defsym,%) -o $@ $^ $(KOS_LIBS)
 	$(KOS_SIZE) $@
 
-cdi: $(ELF)
+cdi: $(ELF) $(OUT)/gfx.bin
 	mkdir -p $(OUT)/disc && cp $(OUT)/cgchar-le.bin $(OUT)/disc/CGCHAR.BIN
+	cp -u $(OUT)/gfx.bin $(OUT)/disc/GFX.BIN
 	$(KOS_OBJCOPY) -R .stack -O binary $< $(ELF).bin        # mkdcdisc fails on this program's ELF
-	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -o $(ELF).cdi -n SF3GAME -N
+	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -f $(OUT)/disc/GFX.BIN -o $(ELF).cdi -n SF3GAME -N
 
 # CHECK=n: the check line of host.c every n frames on the serial port. SCRIPT=file: play an input script
-$(OBJ)/plat/dc.o: dc.c hw.h $(SCRIPT)
+$(OBJ)/plat/dc.o: dc.c hw.h video.h $(SCRIPT)
 	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') -I. -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
@@ -83,13 +84,22 @@ $(OBJ)/%.o: $(GEN)/%.c $(wildcard $(GEN)/include/*.h)
 $(OBJ)/plat/kernel.o: kernel.c hw.h
 	$(CC) $(GAME_FLAGS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
-$(OBJ)/plat/host.o: host.c hw.h
-	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
+$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h
+	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -c -o $@ $<
+
+$(OBJ)/plat/host.o: host.c hw.h soft.h
+	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
+
+$(OBJ)/plat/video.o: video.c video.h hw.h
+	$(CC) $(GAME_FLAGS) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG)
 	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -c -o $@ $<
 
 $(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)/cg-$*.bin $(OUT)/cgchar-$*.bin $*
+
+$(OUT)/gfx.bin: ../tools/mkgfx.py
+	$(PY) $< $(REPO)/rom/sfiii3.zip $@
 
 .PHONY: all prep cdi
