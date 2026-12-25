@@ -491,17 +491,17 @@ static void loading_draw(void) {
 
 #ifdef DIAG
 static void diag_draw(void) {
-    static u16 pic[128 * 256] __attribute__((aligned(32)));
+    static u16 pic[64 * 256] __attribute__((aligned(32)));
     static pvr_ptr_t mem;
     pvr_sprite_cxt_t cx;
     pvr_sprite_hdr_t hdr, *out;
     char s[4][40];
     s32 i;
-    if (!mem && !(mem = pvr_mem_malloc(sizeof(pic)))) {
+    if (!mem && !(mem = pvr_mem_malloc(2 * sizeof(pic)))) {
         plat_fatal("video memory for DIAG");
     }
     if (hw_frame % 30 == 0) {
-        for (i = 0; i < 128 * 256; i++) pic[i] = diag.first ? 0x9000 : 0x0200;
+        for (i = 0; i < 64 * 256; i++) pic[i] = diag.first ? 0x9000 : 0x0200;
         snprintf(s[0], 32, "DISC %u BAD %u/%u", diag.disc, diag.disc_bad, diag.disc_twice);
         snprintf(s[1], 32, "SND %u BAD %u REG %u BAD %u", diag.wave, diag.wave_bad, diag.reg / 1000, diag.reg_bad);
         snprintf(s[2], 32, "TEX %u BAD %u PAL %u SP %u", diag.tile, diag.tile_bad, diag.pal_bad, diag.spare_bad);

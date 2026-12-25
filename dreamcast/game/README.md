@@ -106,7 +106,7 @@ third number of `FORCE` choose the stage.
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 141 graphics pages fit in main RAM and 97 more
+read by 32 KB pages, the fighters' between the selection and the match. 140 graphics pages fit in main RAM and 97 more
 in video RAM, next to 40 atlases of unpacked tiles (with 32 none was missed in the tests; with 64 the pages of two large fighters did not fit).
 `fighters.h`, made by `../tools/mkfighters.py`, has each fighter's pages by how often matches use them: the most used are
 read first and thrown out last, and those that no trace has shown are read after the fight has begun. A page that is

@@ -10,7 +10,7 @@
 #define GFX_PAGES   2048
 #define WORTHS      4               /* how much each page is wanted in memory: 3 the most, 0 not in the plan */
 #ifndef GFX_FRAMES
-#define GFX_FRAMES  141             /* pages in memory at once */
+#define GFX_FRAMES  140             /* pages in memory at once */
 #endif
 
 #ifndef GFX_SPARE

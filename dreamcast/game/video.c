@@ -793,70 +793,96 @@ static u32 shade[SHADE_LINES][SHADE_WORDS];
 static struct { s16 x, y; u16 tile; u8 w, h, top, lines, flip; } shades[SHADES];
 static u32 shade_count;
 
-/* the shape of the last tiles used: a bit for each dot */
-#define SHAPES 64
-static struct { u16 tile, line[16]; u32 used; } shape[SHAPES];
+/* the shape of the shadows' tiles, a bit for each dot: some screens have more than a hundred of them, and unpacking them for
+   every frame took too long */
+#define SHAPES 512
+static s32 parts_good;
+static struct { u16 known, line[16]; } shape[SHAPES];      /* by the low bits of the tile; known: the tile + 1 */
 
 static void shape_forget(u32 first, u32 count) {
     u32 i;
-    for (i = 0; i < SHAPES; i++) {
-        if (shape[i].tile - first < count) {
-            shape[i].used = 0;
+    for (i = first; i < first + count; i++) {
+        if (shape[i % SHAPES].known == i + 1) {
+            shape[i % SHAPES].known = 0;
         }
     }
 }
 
 static const u16* shape_get(u32 tile) {
-    u32 i, k, old = 0;
+    u32 i, k;
+    u16* line = shape[tile % SHAPES].line;
     const u8* p;
-    for (i = 0; i < SHAPES; i++) {
-        if (shape[i].used && shape[i].tile == tile) {
-            shape[i].used = now;
-            return shape[i].line;
-        }
-        if (shape[i].used < shape[old].used) {
-            old = i;
-        }
+    if (shape[tile % SHAPES].known == tile + 1) {
+        return line;
     }
     p = tile_pixels(tile);
     if (!p) {
+        parts_good = 0;
         return 0;
     }
-    shape[old].tile = tile;
-    shape[old].used = now;
+    shape[tile % SHAPES].known = tile + 1;
     for (i = 0; i < 16; i++) {
         u32 bits = 0;
         for (k = 0; k < 16; k++) {
             bits |= (*p++ & 1) << k;
         }
-        shape[old].line[i] = bits;
+        line[i] = bits;
     }
-    return shape[old].line;
+    return line;
 }
 
 static s32 slot_get(u32 tile, u32 pal);
+
+/* The passes that prepare a frame and draw it find the same: what the first cut is kept for the second. */
+#define PARTS 1024
+static struct { u16 under, batch; s16 l, t, r, b; } part[PARTS];
+static u32 parts, batch, part_at;
+
+static void part_draw(const UNDER* q, s32 l, s32 t, s32 r, s32 b) {
+    s32 s;
+    if (preparing) {
+        if (parts < PARTS) {
+            part[parts].under = q - under; part[parts].batch = batch;
+            part[parts].l = l; part[parts].t = t; part[parts].r = r; part[parts++].b = b;
+        } else {
+            parts_good = 0;
+        }
+        return;
+    }
+    s = slot_get(q->tile, q->pal | 0x200);
+    if (s >= 0) {
+        vb_part(s >> 8, s & 255, q->top, q->lines, q->x, q->y, q->w, q->h, q->flip, q->order, l, t, r, b);
+        video_stats.quads++;
+    }
+}
 
 /* A quad under the shade in the lines from y0 to y1 of the screen: each block of dots in the shade, as wide and then as
    high as it goes. Most are whole tiles. */
 static void shade_quad(const UNDER* q, s32 y0, s32 y1) {
     s32 t = q->y > y0 ? q->y : y0, b = q->y + q->h < y1 ? q->y + q->h : y1, l = q->x > 0 ? q->x : 0, r = q->x + q->w < view_w ? q->x + q->w : view_w;
-    s32 x, y, s = -1;
-    u32 line[SHADE_LINES], any;
+    s32 x, y, asked = 0;
+    u32 line[SHADE_LINES], any, every;
     for (; l < r; l += 32) {
         u32 all = r - l < 32 ? (1u << (r - l)) - 1 : ~0u;
-        for (any = 0, y = t; y < b; y++) {
+        for (any = 0, every = all, y = t; y < b; y++) {
             const u32* m = &shade[y - y0][l >> 5];
             u32 v = m[0] >> (l & 31);
             if (l & 31 && l >> 5 < SHADE_WORDS - 1) {
                 v |= m[1] << (32 - (l & 31));
             }
             any |= line[y - t] = v & all;
+            every &= v;
         }
         if (any == 0) {
             continue;
         }
-        if (s < 0 && (s = slot_get(q->tile, q->pal | 0x200)) < 0) {
-            return;
+        if (preparing && !asked) {
+            asked = 1;
+            slot_get(q->tile, q->pal | 0x200);
+        }
+        if (every == all) {
+            part_draw(q, l, t, l + 32 < r ? l + 32 : r, b);
+            continue;
         }
         for (y = 0; y < b - t; y++) {
             while (line[y]) {
@@ -870,9 +896,45 @@ static void shade_quad(const UNDER* q, s32 y0, s32 y1) {
                 for (down = y; down < b - t && (line[down] & run) == run; down++) {
                     line[down] &= ~run;
                 }
-                vb_part(s >> 8, s & 255, q->top, q->lines, q->x, q->y, q->w, q->h, q->flip, q->order, l + x, t + y, l + end, t + down);
-                video_stats.quads++;
+                part_draw(q, l + x, t + y, l + end, t + down);
             }
+        }
+    }
+}
+
+/* a line of a shadow's tile, w dots wide on the screen from x on: which of the words of a line of shade it fills */
+static u32 wide[SHADE_WORDS];
+static s32 wide_from, wide_to;
+
+static void shade_line(u32 bits, s32 w, s32 dx, u32 flip, s32 x) {
+    s32 i, a, b, end, l = x < 0 ? 0 : x, r = x + w < view_w ? x + w : view_w;
+    wide_from = l >> 5;
+    wide_to = (r - 1) >> 5;
+    for (i = wide_from; i <= wide_to; i++) {
+        wide[i] = 0;
+    }
+    for (i = 0; i < 16; i = end) {
+        for (end = i + 1; end < 16 && (bits >> end & 1) == (bits >> i & 1); end++) {
+        }
+        if (!(bits >> i & 1)) {
+            continue;
+        }
+        /* dot n of the screen shows dot n * dx >> 16 of the tile; dividing is slow, and most lines are full */
+        a = i == 0 ? 0 : ((i << 16) + dx - 1) / dx;
+        b = end == 16 ? w : ((end << 16) + dx - 1) / dx;
+        a = a < w ? a : w;
+        b = end == 16 || b > w ? w : b;
+        if (flip) {
+            s32 k = w - b;
+            b = w - a;
+            a = k;
+        }
+        a = a + x < l ? l : a + x;
+        b = b + x > r ? r : b + x;
+        while (a < b) {
+            s32 n = 32 - (a & 31) < b - a ? 32 - (a & 31) : b - a;
+            wide[a >> 5] |= (n < 32 ? (1u << n) - 1 : ~0u) << (a & 31);
+            a += n;
         }
     }
 }
@@ -881,6 +943,14 @@ static void shade_quad(const UNDER* q, s32 y0, s32 y1) {
 static void shades_draw(void) {
     s32 low = 0x7FFF, high = -0x7FFF, from, y, x, i;
     if (shade_count == 0) {
+        return;
+    }
+    batch++;
+    if (!preparing && parts_good) {
+        for (; part_at < parts && part[part_at].batch == batch; part_at++) {
+            part_draw(&under[part[part_at].under], part[part_at].l, part[part_at].t, part[part_at].r, part[part_at].b);
+        }
+        shade_count = 0;
         return;
     }
     for (i = 0; i < shade_count; i++) {
@@ -898,21 +968,25 @@ static void shades_draw(void) {
         }
         for (i = 0; i < shade_count; i++) {
             s32 w = shades[i].w, h = shades[i].h, dx = (16 << 16) / w, dy = (shades[i].lines << 16) / h;
+            s32 had = -1, had_bits = -1;
             const u16* p;
             if (shades[i].y >= from + lines || shades[i].y + h <= from || !(p = shape_get(shades[i].tile))) {
                 continue;
             }
             for (y = 0; y < h; y++) {
-                s32 to = shades[i].y + y - from;
-                u32 bits = p[shades[i].top + ((shades[i].flip & FLIP_Y ? h - 1 - y : y) * dy >> 16)];
-                if (to < 0 || to >= lines || bits == 0) {
+                s32 to = shades[i].y + y - from, line = shades[i].top + ((shades[i].flip & FLIP_Y ? h - 1 - y : y) * dy >> 16);
+                if (to < 0 || to >= lines || p[line] == 0) {
                     continue;
                 }
-                for (x = 0; x < w; x++) {
-                    s32 at = shades[i].x + x;
-                    if (at >= 0 && at < view_w && bits >> ((shades[i].flip & FLIP_X ? w - 1 - x : x) * dx >> 16) & 1) {
-                        shade[to][at >> 5] |= 1u << (at & 31);
+                if (line != had) {      /* a tile made larger has the same line several times */
+                    had = line;
+                    if (p[line] != had_bits) {
+                        had_bits = p[line];
+                        shade_line(had_bits, w, dx, shades[i].flip & FLIP_X, shades[i].x);
                     }
+                }
+                for (x = wide_from; x <= wide_to; x++) {
+                    shade[to][x] |= wide[x];
                 }
             }
         }
@@ -1098,7 +1172,11 @@ static void draw_text(void) {
 static void draw_list(void) {
     const u16* l = hw_sprite_list;
     u32 i, j;
-    unders = orders = shade_count = 0;
+    unders = orders = shade_count = batch = part_at = 0;
+    if (preparing) {
+        parts = 0;
+        parts_good = 1;
+    }
     for (i = 0; i < 0x200 && !(l[0] & 0x8000); i++, l += 8) {
         const u16* g = (const u16*)(hw_video_reg + (l[0] >> 12 & 7) * 4);
         const u16* e = (const u16*)(hw_sprite_ram + ((l[1] & 0x7FF0) >> 4) * 256);
@@ -1137,7 +1215,8 @@ s32 video_draw(void) {
     unready = missing = 0;
     draw_list();
     preparing = 0;
-    if ((unready || missing) && again < 12) {
+    /* a page takes a while to come; time does not get better by waiting when the picture is another in each frame */
+    if ((missing && again < 12) || (unready && again < 4)) {
         again++;
         return 0;
     }
