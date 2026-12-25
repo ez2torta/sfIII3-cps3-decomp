@@ -27,7 +27,7 @@ static s32 rom_s8(u32 p) {
         rom = malloc(0x800000);
         soft_rom_read(0, rom, 0x800000);
     }
-    return p < 0x800000 ? (s8)rom[p] : 0;
+    return p < 0x800000 ? (s8)rom[p ^ 1] : 0;       /* the video chip's order, and this is the sound's */
 }
 
 static double rounded(double r) {

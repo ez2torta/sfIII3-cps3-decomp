@@ -739,7 +739,7 @@ static u16 char_had[512][32];
 static u16 char_pal_had[32][16];
 
 static void draw_text(void) {
-    const u16* cell = (const u16*)hw_ss_ram;
+    const u16* cell = (const u16*)SS_PAGE;
     s32 x, y;
     u32 i;
     for (y = 0; y < 28; y++, cell += 32) {

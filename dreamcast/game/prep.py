@@ -79,6 +79,10 @@ sub("src/Ck_Pass.c", r"^    (Passive_[A-D]S?_tbl\[.*\]\(wk\);)", r"    return \1
 sub("src/Com_Pl.c", r"        return;\n(    \}\n(?:    if \(xx ==|    return Check_Hamari))", r"        return wk->wu.id * 2;\n\1", 4)
 text("src/entry_2.c", "Request_Break[PL_id ^ 1]) {\n        return;", "Request_Break[PL_id ^ 1]) {\n        return PL_id ^ 1;")
 
+# The factory setting of the sound is JAMMA, mono through the cabinet's connector; the Dreamcast has two outputs, so
+# start with EXTERNAL, which the test menu can change as in the arcade
+n = files["data/Com_Pl_tbl.c"].count("\nconst u8 sys_cfg_default_")
+sub("data/Com_Pl_tbl.c", r"(\nconst u8 sys_cfg_default_[^=]*= \{\s*(?:\w+,\s*){4})\w+", r"\g<1>0", n)
 
 # a key that goes off and on in one tick starts the sample again, and the port sees the registers after the tick
 sub("src/sound_voice_2.c", r"&= key_clear_mask;", "&= key_clear_mask, hw_key_off |= 1u << voice_index;", 4)

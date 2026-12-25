@@ -46,7 +46,8 @@ arcade picks each colour from a table; where two shadows cross the console darke
 | VGA | 480p, each line of the game twice |
 | RGB, S-Video, composite | 240p, line for line; 480i when B is held while the game starts |
 
-The arcade shows 384x224 as 4:3. Lines keep a whole scale; across, the PowerVR draws 1280 pixels and averages pairs.
+The signal has a few lines more than the standard one, to run at the arcade's 59.60 Hz instead of 59.94 (480i: 59.71);
+A held while the game starts keeps the standard. The arcade shows 384x224 as 4:3. Lines keep a whole scale; across, the PowerVR draws 1280 pixels and averages pairs.
 The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all the screen with uneven lines.
 
 X, Y and L are the punches, A, B and R the kicks. Both triggers and Start, then let go: a coin. Meanwhile, left and
@@ -61,6 +62,10 @@ right). The ARM processor is not used. Sound RAM holds the samples of the common
 
 `sbench.c` mixes on the PC what the arcade's chip would play, with the formulas of MAME's driver, and what the AICA's
 registers would: `game-le <frames> -g gfx.bin -w <dir>` compares the loudness of every tick and writes both as WAV.
+
+The chip reads the two bytes of each 16 bit word of the sample ROM the other way round from the video chip, whose order
+`GFX.BIN` has: `sound.c` copies `p ^ 1`. The test menu's EXTERNAL sound is stereo and JAMMA is mono; the arcade leaves the
+factory in JAMMA, and this port in EXTERNAL.
 
 Known differences: the AICA rounds the pitch to 1/1024 of an octave's base and interpolates between samples; everything
 is 6 dB quieter, to leave room for loud mixes; the two samples longer than 65535 are kept at half their rate.
@@ -84,9 +89,18 @@ Main RAM is nearly full: about 0.5 MB is left.
 builds print the game state and check sums of sprite RAM, text RAM, video registers and DMA requests; the
 first line that differs is a bug. The Dreamcast prints the same line.
 
-The reference is this source compiled by GCC, not the arcade board: a comparison with MAME is still to be done. Colour RAM
+The reference is this source compiled by GCC, not the arcade board: the next section compares it with MAME. Colour RAM
 is not checked yet (the colour DMA is not done). Some arguments the program leaves out are guesses, marked "Not settled" in `prep.py`.
+
+### Against the arcade in MAME
+
+`../tools/mamecmp.lua` runs in MAME with the user's ROMs, presses the buttons of the same script and records, tick by tick,
+the phase of the game, the random counters, both fighters' structures and check sums of the video memories.
+`game-be -c file -t 2 -l "$(mamecmp.py late arcade)" -i script` records the same, and `mamecmp.py cmp` compares them.
+`-t 2` is what the arcade's boot takes (the random numbers start from that timer) and `-l` repeats the few ticks, all in
+changes of screen, that the arcade does not finish in time and the port does. MAME shows the text layer one frame ahead of
+the sprites; the port shows both at once.
 
 ## State
 
-It boots and plays; only the text layer is drawn, in grey. No sprites, backgrounds or sound yet.
+It plays whole in Flycast. Not tried: a real console, the endings and the bonus stages.

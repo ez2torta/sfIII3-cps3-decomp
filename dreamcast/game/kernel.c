@@ -397,6 +397,16 @@ static void task_leave(void) {
 }
 
 void task_sleep(s32 frames) {
+#ifdef LATE_TICKS
+    if (plat_late(current_task - task_tbl)) {     /* here the arcade is still busy when the frame ends: the task sleeps after it */
+        in_interrupt = 1;
+        video_dma_run();
+        vblank_interrupt();
+        video_dma_run();
+        plat_frame();
+        in_interrupt = 0;
+    }
+#endif
     current_task->status = frames ? 1 : 5;
     current_task->state = frames;
     task_leave();

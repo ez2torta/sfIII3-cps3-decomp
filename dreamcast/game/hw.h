@@ -32,6 +32,8 @@ extern u16 hw_dma_status;
 #define SS_RAM          ((u32)hw_ss_ram)
 #define SS_RAM_CACHED   SS_RAM
 #define SS_REG          ((u32)hw_ss_reg)
+/* The text layer has two pages, the second 256 lines below: the game goes to it to hide the gauges. */
+#define SS_PAGE         (hw_ss_ram + (-((*(u16*)(hw_ss_reg + 0x20) & 0xFF) | *(u16*)(hw_ss_reg + 0x22) << 8) >> 8 & 1) * 0x2000)
 #define IRQ12_ACK       ((u32)hw_misc)
 #define IRQ10_ACK       ((u32)hw_misc)
 #define IRQ14_ACK       ((u32)hw_misc)
@@ -83,6 +85,7 @@ void plat_vblank_wait(void);        /* the game is idle: return at the next vert
 void plat_frame(void);              /* the vertical blank work is done: draw, and set IO_REG for the next one */
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src);
 extern u32 hw_key_off;                                   /* sound.c: voices whose key went off during a tick */
+s32 plat_late(s32 task);                                 /* only in the test bench: a task takes more than its frame */
 void plat_sound(void);                                  /* the sound driver has run */
 void hw_sound_code(u32 code);                            /* it starts a sound */
 void plat_fighter(u32 group);                            /* a match is about to need this fighter */

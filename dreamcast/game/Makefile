@@ -84,7 +84,7 @@ $(OBJ)/%.o: $(GEN)/%.c $(wildcard $(GEN)/include/*.h)
 	$(CC) $(GAME_FLAGS) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/kernel.o: kernel.c hw.h load.h
-	$(CC) $(GAME_FLAGS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
+	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DLATE_TICKS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h sound.h
 	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -c -o $@ $<

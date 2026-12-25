@@ -251,6 +251,47 @@ static void ram_dump(void) {
     fclose(f);
 }
 
+/* -c file: what tools/mamecmp.py compares with the arcade in MAME, after each frame (big-endian build) */
+static FILE* cmp_file;
+static u32 crc32(const u8* p, u32 bytes) {
+    static u32 tbl[256];
+    u32 c = ~0u, i, k;
+    if (!tbl[1]) {
+        for (i = 0; i < 256; i++) {
+            for (tbl[i] = i, k = 0; k < 8; k++) {
+                tbl[i] = tbl[i] >> 1 ^ (tbl[i] & 1 ? 0xEDB88320 : 0);
+            }
+        }
+    }
+    while (bytes--) {
+        c = tbl[(c ^ *p++) & 255] ^ c >> 8;
+    }
+    return ~c;
+}
+
+static void cmp_write(void) {
+    extern u32 system_timer;
+    u32 h[7] = { hw_frame, system_timer, crc32(hw_sprite_ram, sizeof(hw_sprite_ram)), crc32(hw_color_ram, sizeof(hw_color_ram)),
+                 crc32(hw_ss_ram, sizeof(hw_ss_ram)), sizeof(plw), 0 };
+    s16 g[8] = { G_No0, G_No1, G_No2, G_No3, Random_ix16_com, Random_ix32_com, Random_ix16_ex_com, Random_ix32_ex_com };
+    fwrite(h, 1, sizeof(h), cmp_file);
+    fwrite(g, 1, sizeof(g), cmp_file);
+    fwrite(plw, 1, sizeof(plw), cmp_file);
+    fwrite(hw_sound_reg, 1, 0x200, cmp_file);
+}
+
+/* -l "tick:task ...": end the frame inside these ticks, as mamecmp.py says that the arcade did */
+static const char* late;
+s32 plat_late(s32 task) {
+    u32 tick;
+    s32 t, used;
+    if (late && sscanf(late, "%u:%d%n", &tick, &t, &used) == 2 && tick == hw_frame && t == task) {
+        late += used;
+        return 1;
+    }
+    return 0;
+}
+
 static u32 bad_count;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
@@ -288,6 +329,9 @@ void plat_frame(void) {
                     scanned, video_stats.atlas_evictions, video_stats.lost);
             video_stats.page_loads = video_stats.page_backs = video_stats.scanned = 0;
         }
+    }
+    if (cmp_file) {
+        cmp_write();
     }
     if (ram_prefix && hw_frame >= ram_from && hw_frame <= ram_to) {
         ram_dump();
@@ -341,6 +385,13 @@ int main(int argc, char** argv) {
             soft_open(argv[++i]);
             has_rom = 1;
             pic_to = ~0u;
+        } else if (!strcmp(argv[i], "-c")) {
+            cmp_file = fopen(argv[++i], "wb");
+        } else if (!strcmp(argv[i], "-t")) {       /* ticks that the arcade had spent before: the random numbers start from the timer */
+            extern u32 system_timer;
+            system_timer = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "-l")) {
+            late = argv[++i];
         } else if (!strcmp(argv[i], "-a")) {
             ahead = 1;
         } else if (!strcmp(argv[i], "-w")) {

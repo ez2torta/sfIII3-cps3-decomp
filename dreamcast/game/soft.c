@@ -298,7 +298,7 @@ void soft_draw(const char* ppm, s32 stats) {
     for (y = 0; y < 224; y++) {
         for (x = 0; x < width; x++) {
             u32 c = pix[y * fy >> 16][x * fx >> 16], t, v;
-            const u16* cell = (const u16*)(hw_ss_ram + (y / 8 * 64 + x / 8) * 4);
+            const u16* cell = (const u16*)(SS_PAGE + (y / 8 * 64 + x / 8) * 4);
             const u16* ch = (const u16*)(hw_ss_ram + 0x8000) + ((cell[0] & 0xFF) | (cell[1] & 1) << 8) * 32;
             s32 cx = cell[1] & 0x80 ? 7 - x % 8 : x % 8, cy = cell[1] & 0x40 ? 7 - y % 8 : y % 8;
             t = ch[cy * 4 + cx / 2] >> (cx & 1 ? 4 : 0) & 15;

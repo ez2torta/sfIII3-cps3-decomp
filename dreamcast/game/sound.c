@@ -106,7 +106,8 @@ static u32 room(u32 id, u32 size) {
     }
 }
 
-/* The samples are in the graphics ROM's first 8 MB. The lists go by address, so a page serves several. */
+/* The samples are in the graphics ROM's first 8 MB, but the sound chip takes the two bytes of each 16 bits the other
+ * way round than the video chip. The lists go by address, so a page serves several. */
 static u8 page_mem[GFX_PAGE] ALIGN(32);
 static u32 page_have = NONE, page_coming;
 
@@ -134,7 +135,7 @@ static u32 fill(void) {
             }
             p %= GFX_PAGE;
             /* both long samples start at an even address, so a pair is in one page */
-            part[n++] = half ? ((s8)page_mem[p] + (s8)page_mem[p + 1]) >> 1 : page_mem[p];
+            part[n++] = half ? ((s8)page_mem[p] + (s8)page_mem[p + 1]) >> 1 : page_mem[p ^ 1];
         } else {
             part[n++] = 0;
         }

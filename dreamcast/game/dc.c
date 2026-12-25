@@ -150,18 +150,21 @@ static void picture_size(void) {
 /* A VGA cable gives 480p. A television gives 240p, or 480i when B is held as the game starts. */
 static void video_mode(void) {
     s32 il = VIDEO & 15;
+    maple_device_t* dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+    cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
+    u32 held = c ? c->buttons : 0, total = 528;
     if (vid_check_cable() == CT_VGA) {
         lines_out = 480;
         vid_set_mode(DM_640x480, PM_RGB565);
     } else {
-        maple_device_t* dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-        cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
-        if (il || (c && c->buttons & CONT_B)) {
+        if (il || held & CONT_B) {
             lines_out = 480;
+            total = 527;                /* odd, or it would not be interlaced: 59.71 Hz */
             vid_set_mode(DM_640x480_NTSC_IL, PM_RGB565);
         } else {
             vid_mode_t m = vid_builtin[DM_320x240_NTSC];
             lines_out = 240;
+            total = 264;
             m.width = 640;
             m.flags &= ~VID_PIXELDOUBLE;
             m.pm = PM_RGB565;
@@ -170,6 +173,12 @@ static void video_mode(void) {
             m.bordery2 = 258;
             vid_set_mode_ex(&m);
         }
+    }
+    /* The arcade draws 59.60 pictures a second, not 59.94, and the game and its music go by them. A few more lines after
+     * the picture give 27 MHz / 858 / 528 = 59.5996 Hz. A at the start keeps the standard signal, for a screen that
+     * does not take it. */
+    if (!(held & CONT_A)) {
+        PVR_SET(PVR_SCAN_CLK, (total - 1) << 16 | 857);
     }
     printf("BOOT video %d lines, cable %d\n", (int)lines_out, vid_check_cable());
     picture_size();
@@ -633,10 +642,14 @@ void plat_frame(void) {
            sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)), sum16(hw_sound_reg, 0x202));
 #endif
 #ifdef LOG       /* the serial port is slow: a line costs a frame */
+    static u32 gpu_us;
+    pvr_stats_t st;
+    pvr_get_stats(&st);
+    gpu_us = st.rnd_last_time / 1000 > gpu_us ? st.rnd_last_time / 1000 : gpu_us;
     if (hw_frame % 60 == 0) {
-        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u; heap %u\n", hw_frame, G_No0, G_No1, G_No2,
-               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena);
-        sound_max = 0;
+        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u; heap %u; GPU %u us\n", hw_frame, G_No0, G_No1, G_No2,
+               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena, gpu_us);
+        sound_max = gpu_us = 0;
         frame_sum = frame_max = draw_sum = draw_max = tiles_max = 0;
     }
 #endif
