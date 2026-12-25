@@ -1,7 +1,7 @@
 /*
  * DC.C  the game on the Dreamcast (KallistiOS): what kernel.c calls
  *
- * The game and its picture (video.c's quads); sound comes next.
+ * The game, its picture (video.c's quads) and its sound (sound.c's voices).
  * Built with CHECK=n it prints host.c's line every n frames, to compare with the PC (see README.md), and
  * SCRIPT=file plays an input script in the format of host.c's -i.
  */
@@ -20,6 +20,7 @@ typedef int s32;
 typedef unsigned int u32;
 #include "hw.h"
 #include "video.h"
+#include "sound.h"
 
 extern s16 G_No0, G_No1, G_No2, G_No3;
 
@@ -358,6 +359,40 @@ void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
 
 void plat_fighter(u32 group) {
     video_fighter(group);
+    sound_fighter(group);
+}
+
+/* ---- sound: sound.c's back end on the AICA. Its ARM processor sleeps; the registers are written from here */
+
+static u32 sound_us, sound_max;
+
+void sb_write(u32 channel, u32 reg, u32 value) {
+    g2_fifo_wait();
+    g2_write_32(0xA0700000 + channel * 0x80 + reg, value);
+}
+
+void sb_settle(void) {
+    g2_fifo_wait();
+    timer_spin_delay_us(50);            /* two samples */
+}
+
+u32 sb_time(void) {
+    return timer_us_gettime64();
+}
+
+void sb_load(u32 at, const u8* src, u32 bytes) {
+    spu_memload_sq(at, (void*)src, bytes);
+}
+
+void hw_sound_code(u32 code) {
+    sound_code(code);
+}
+
+void plat_sound(void) {
+    uint64_t t = timer_us_gettime64();
+    sound_tick();
+    sound_us = timer_us_gettime64() - t;
+    sound_max = sound_us > sound_max ? sound_us : sound_max;
 }
 
 /* ---- controls */
@@ -444,13 +479,14 @@ void plat_frame(void) {
     }
 #ifdef CHECK
     if (hw_frame % CHECK == 0)
-    printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,
+    printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x snd%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,
            sum16(hw_sprite_ram, sizeof(hw_sprite_ram)), sum16(hw_color_ram, sizeof(hw_color_ram)),
-           sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)));
+           sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)), sum16(hw_sound_reg, 0x202));
 #endif
     if (hw_frame % 60 == 0) {
-        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u\n", hw_frame, G_No0, G_No1, G_No2,
-               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs);
+        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u\n", hw_frame, G_No0, G_No1, G_No2,
+               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost);
+        sound_max = 0;
         frame_sum = frame_max = draw_sum = draw_max = tiles_max = 0;
     }
     video_draw();
@@ -472,6 +508,8 @@ int main(int argc, char** argv) {
     vid_clear(0, 0, 0);
     picture_init();
     video_init();
+    spu_disable();
+    sound_start();
     printf("BOOT program ends at %p\n", end);
     /* the game's tasks have their own stacks, below this thread's: let KallistiOS's overflow check accept them */
     thd_get_current()->stack = (void*)0x8C010000;

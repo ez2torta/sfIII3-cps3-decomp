@@ -76,21 +76,10 @@ def track(d, start, starts, used):
                 p += ARGS.get(ev, 1)
 
 
-def main(romset):
-    with zipfile.ZipFile(romset) as z:
-        d = bytes(cps3rom.read_simm(z, 1, 0x06000000))
-    smp = [struct.unpack_from(">IIIi", d, SAMPLES + i * 16) for i in range(768)]
-    size = lambda s: sum(smp[i][2] - smp[i][0] for i in s)
-    # samples that share ROM are counted once
-    def merged(s):
-        total, end = 0, -1
-        for a, b in sorted((smp[i][0], smp[i][2]) for i in s):
-            total += max(0, b - max(a, end))
-            end = max(end, b)
-        return total
-    codes = struct.unpack_from(">H", d, SEQ)[0]
+def sequences(d):
+    """Samples of every sound code."""
     need = {}
-    for c in range(codes):
+    for c in range(struct.unpack_from(">H", d, SEQ)[0]):
         ofs = struct.unpack_from(">I", d, SEQ + 4 + c * 4)[0]
         if not ofs:
             continue
@@ -100,10 +89,13 @@ def main(romset):
             for t in tr.values():
                 track(d, t, tr, used)
         need[c] = used
+    return need
+
+
+def users(need):
+    """Who plays them: comments by code; samples by fighter, common to every match, unrequested, music, common by user."""
     text = (REPO / "data" / "snd_seq.c").read_text(encoding="latin1")
     owner = {int(m[1]): m[2] for m in re.finditer(r"^/\* (?:music|sound effect); sound code (\d+)(.*?)\*/", text, re.M | re.S)}
-    print("sequences", len(need), "samples used", len(set().union(*need.values())),
-          "all together %.2f MB" % (merged(set().union(*need.values())) / 2**20))
     voice, common, unused, music, shared = {f: set() for f in FIGHTERS}, set(), set(), {}, {}
     for c, s in need.items():
         o = owner.get(c, "")
@@ -121,6 +113,25 @@ def main(romset):
             elif not NOT_FIGHT.match(who):
                 common |= s
                 shared.setdefault(name[:40], set()).update(s)
+    return voice, common, unused, music, shared
+
+
+def main(romset):
+    with zipfile.ZipFile(romset) as z:
+        d = bytes(cps3rom.read_simm(z, 1, 0x06000000))
+    smp = [struct.unpack_from(">IIIi", d, SAMPLES + i * 16) for i in range(768)]
+    size = lambda s: sum(smp[i][2] - smp[i][0] for i in s)
+    # samples that share ROM are counted once
+    def merged(s):
+        total, end = 0, -1
+        for a, b in sorted((smp[i][0], smp[i][2]) for i in s):
+            total += max(0, b - max(a, end))
+            end = max(end, b)
+        return total
+    need = sequences(d)
+    print("sequences", len(need), "samples used", len(set().union(*need.values())),
+          "all together %.2f MB" % (merged(set().union(*need.values())) / 2**20))
+    voice, common, unused, music, shared = users(need)
     kb = lambda n: n / 1024
     print("common effects %.0f KB; only in unrequested codes %.0f KB" % (kb(merged(common)), kb(merged(unused - common - set().union(*voice.values())))))
     print("largest common users, KB:", ", ".join(f"{n} {kb(merged(s)):.0f}" for n, s in sorted(shared.items(), key=lambda t: -merged(t[1]))[:14]))

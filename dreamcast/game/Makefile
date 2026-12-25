@@ -38,8 +38,9 @@ ELF = $(OUT)/game-$(HOST)
 ifeq ($(HOST),san)
 GAME_FLAGS += -fsanitize=bounds
 endif
-PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o) $(OBJ)/plat/video.o
+PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o
 STACK = $(if $(filter dc,$(HOST)),0x4000,0x20000)
+SND = $(OUT)/snd-$(if $(filter be,$(HOST)),be,le).bin
 CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
 
 # vectors.c is the SH-2 vector table
@@ -70,11 +71,11 @@ cdi: $(ELF) $(OUT)/gfx.bin
 	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -f $(OUT)/disc/GFX.BIN -o $(ELF).cdi -n SF3GAME -N
 
 # CHECK=n: the check line of host.c every n frames on the serial port. SCRIPT=file: play an input script
-$(OBJ)/plat/dc.o: dc.c hw.h video.h $(SCRIPT)
+$(OBJ)/plat/dc.o: dc.c hw.h video.h sound.h $(SCRIPT)
 	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') -I. -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
-	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT)
+	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
 endif
 
 # no dependency lists: a header change rebuilds everything
@@ -84,20 +85,23 @@ $(OBJ)/%.o: $(GEN)/%.c $(wildcard $(GEN)/include/*.h)
 $(OBJ)/plat/kernel.o: kernel.c hw.h
 	$(CC) $(GAME_FLAGS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
-$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h
+$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h sound.h
 	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -c -o $@ $<
 
 $(OBJ)/plat/host.o: host.c hw.h soft.h
 	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
 
-$(OBJ)/plat/video.o: video.c video.h hw.h
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o: $(OBJ)/plat/%.o: %.c video.h sound.h hw.h
 	$(CC) $(GAME_FLAGS) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
 
-$(OBJ)/plat/cg_data.o: cg_data.S $(CG)
-	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -c -o $@ $<
+$(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)
+	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -DSND_FILE='"$(notdir $(SND))"' -c -o $@ $<
 
 $(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)/cg-$*.bin $(OUT)/cgchar-$*.bin $*
+
+$(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py
+	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $*
 
 $(OUT)/gfx.bin: ../tools/mkgfx.py
 	$(PY) $< $(REPO)/rom/sfiii3.zip $@

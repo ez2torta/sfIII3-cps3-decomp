@@ -80,6 +80,11 @@ sub("src/Com_Pl.c", r"        return;\n(    \}\n(?:    if \(xx ==|    return Che
 text("src/entry_2.c", "Request_Break[PL_id ^ 1]) {\n        return;", "Request_Break[PL_id ^ 1]) {\n        return PL_id ^ 1;")
 
 
+# a key that goes off and on in one tick starts the sample again, and the port sees the registers after the tick
+sub("src/sound_voice_2.c", r"&= key_clear_mask;", "&= key_clear_mask, hw_key_off |= 1u << voice_index;", 4)
+sub("src/textsound_2.c", r"\*\(u16\*\)SOUND_KEY_ON = 0;", "*(u16*)SOUND_KEY_ON = 0, hw_key_off = 0xFFFF;", 2)
+text("src/textsound_2.c", "    ofs = snd_seq_data[code + 1];", "    hw_sound_code(code);\n    ofs = snd_seq_data[code + 1];")
+
 def edit_function(name, func, edits):
     """Edit inside one function; each old text must be there exactly once."""
     t = files[name]

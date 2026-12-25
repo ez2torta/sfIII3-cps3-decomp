@@ -335,6 +335,7 @@ static void vblank_interrupt(void) {
     sprite_display_list_build();
     frame_ready = 0;
     sound_driver_tick();
+    plat_sound();
     /* the free-running timer's compare interrupt, twice a frame: the second one samples the coins */
     frt_tick_count = 2;
     if (!test_flag) {

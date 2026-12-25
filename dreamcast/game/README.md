@@ -12,6 +12,8 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `video.c` | the picture, as quads; the same on the PC and the console |
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
+| `sound.c` | the sound chip's voices on the AICA |
+| `sbench.c` | the reference sound, and a simulation of the AICA |
 | `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
 | `tools/` | `mkin.py` random matches, `ramlayout.py` and `ramdiff.py` compare all variables of two builds |
 
@@ -35,6 +37,19 @@ draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on eve
 
 Known differences: a shadow multiplies the picture by the average strength of the stage's shade colours, where the
 arcade picks each colour from a table; where two shadows cross the console darkens twice.
+
+## Sound
+
+The arcade's sound driver runs as it is, once a frame, and writes to 16 voices that play 8 bit samples. `sound.c` copies
+the voices to the AICA after each tick: the same samples, not compressed, with two channels for each voice (left and
+right). The ARM processor is not used. Sound RAM holds the samples of the common effects, both fighters and the music;
+`../tools/mksnd.py` works out which each sound needs, and they are read from `GFX.BIN`, where the arcade has them too.
+
+`sbench.c` mixes on the PC what the arcade's chip would play, with the formulas of MAME's driver, and what the AICA's
+registers would: `game-le <frames> -g gfx.bin -w <dir>` compares the loudness of every tick and writes both as WAV.
+
+Known differences: the AICA rounds the pitch to 1/1024 of an octave's base and interpolates between samples; everything
+is 6 dB quieter, to leave room for loud mixes; the two samples longer than 65535 are kept at half their rate.
 
 ## Memory
 

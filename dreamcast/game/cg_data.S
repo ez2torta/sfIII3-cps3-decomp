@@ -7,3 +7,9 @@
     .balign 32
 NAME(cg_data):
     .incbin CG_FILE
+
+/* which samples each sound needs (tools/mksnd.py) */
+    .globl NAME(sound_sets)
+    .balign 32
+NAME(sound_sets):
+    .incbin SND_FILE

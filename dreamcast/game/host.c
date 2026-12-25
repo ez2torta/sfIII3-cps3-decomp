@@ -1,13 +1,14 @@
 /*
  * HOST.C  the game on a Linux PC, without a screen: a test bench
  *
- *     game <frames> [-i script] [-d dir from to] [-g gfx.bin [-q] [-p dir step from to] [-s]] [-m prefix from to]
+ *     game <frames> [-i script] [-d dir from to] [-g gfx.bin [-q] [-w dir] [-p dir step from to] [-s]] [-m prefix from to]
  *
  * Prints one line per frame: the state numbers and a checksum of each video RAM taken as 16-bit words, so that a
  * big-endian and a little-endian build give the same text. -d writes the RAMs of a range of frames (big-endian words).
  * -i: lines "frame p1 p2 system p34" (hex but the frame, pressed bits set: the four input words), each valid until the next. -g: the graphics
  * SIMMs, so that colours and pictures work: -p writes a picture every step frames, -q also draws with
- * video.c and compares, -s says what each frame and transfer uses.
+ * video.c and compares, -w also plays with
+ * sound.c, compares and writes arcade.wav and aica.wav, -s says what each frame and transfer uses.
  */
 
 #include <stdio.h>
@@ -23,13 +24,17 @@
 #include "hw.h"
 #include "soft.h"
 #include "video.h"
+#include "sound.h"
 
 static u32 frames_wanted;
 static FILE* script;
 static u32 script_at[5] = { 0xFFFFFFFF };
 static const char* dump_dir;
 static u32 dump_from, dump_to;
-static s32 has_rom, stats, quads;
+static s32 has_rom, stats, quads, sound;
+void sbench_open(const char* dir);
+void sbench_tick(void);
+void sbench_report(void);
 static const char* pic_dir;
 static u32 pic_step, pic_from, pic_to;
 static u32 dma_sum = 1, dma_count;
@@ -129,7 +134,23 @@ void __ubsan_handle_out_of_bounds(BOUNDS* at, u32 index) {
     }
 }
 
+void hw_sound_code(u32 code) {
+    if (sound) {
+        sound_code(code);
+    }
+}
+
+void plat_sound(void) {
+    if (sound) {
+        sbench_tick();
+    }
+    hw_key_off = 0;
+}
+
 void plat_fighter(u32 group) {
+    if (sound) {
+        sound_fighter(group);
+    }
     if (quads) {
         video_fighter(group);
     }
@@ -207,9 +228,9 @@ static u32 bad_count;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
     alarm(5);        /* a frame that never ends */
-    printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,
+    printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x snd%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,
            sum16(hw_sprite_ram, sizeof(hw_sprite_ram)), sum16(hw_color_ram, sizeof(hw_color_ram)),
-           sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)));
+           sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)), sum16(hw_sound_reg, 0x202));
     if (dump_dir && hw_frame >= dump_from && hw_frame <= dump_to) {
         dump("spr", hw_sprite_ram, sizeof(hw_sprite_ram));
         dump("col", hw_color_ram, sizeof(hw_color_ram));
@@ -246,6 +267,10 @@ void plat_frame(void) {
     }
     if (hw_frame >= frames_wanted) {
         fflush(stdout);
+        if (sound) {
+            sbench_report();
+            fflush(0);
+        }
         _exit(0);
     }
     while (script) {
@@ -286,6 +311,9 @@ int main(int argc, char** argv) {
             soft_open(argv[++i]);
             has_rom = 1;
             pic_to = ~0u;
+        } else if (!strcmp(argv[i], "-w")) {
+            sbench_open(argv[++i]);
+            sound = 1;
         } else if (!strcmp(argv[i], "-q")) {
             quads = 1;
         } else if (!strcmp(argv[i], "-s")) {
@@ -306,6 +334,9 @@ int main(int argc, char** argv) {
     signal(SIGALRM, on_signal);
     alarm(5);
     video_init();
+    if (sound) {
+        sound_start();
+    }
     hw_init();
     reset_entry();
     return 0;
