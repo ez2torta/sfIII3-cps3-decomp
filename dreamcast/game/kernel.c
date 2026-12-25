@@ -593,6 +593,175 @@ CharGfxEntry* cg_at(u32 id) {
     return (CharGfxEntry*)cg_frame[cg_page_frame[page] - 1] + (id - cg_dir->page_first[page]);
 }
 
+/* ---- the fighters' tables (tools/mkchar.py): scripts and hit boxes, 90 to 220 KB each. There is room for the two
+   largest, at the two ends of the pool, so that the one that stays never splits the room for the other. */
+
+#ifdef CHARS
+#define CHAR_FAKE 0x40000000
+#define CHAR_STEP 0x100000
+#define CHAR_COUNT 21
+extern const struct { u32 page, bytes, relocs; } hw_char_dir[CHAR_COUNT];
+extern const u32 hw_char_pool_pages;
+extern u8 hw_char_pool[];
+
+static struct { u32 who, at, pages, got, used; } resident[4];       /* who: + 1; got: pages that have come */
+static s32 char_coming, char_coming_count;
+
+static u32 char_at_fake(u32 p) {
+    return p - CHAR_FAKE < CHAR_COUNT * CHAR_STEP ? (p - CHAR_FAKE) / CHAR_STEP + 1 : 0;
+}
+
+/* the tables of a character by the number of My_char: + 1 */
+static u32 char_of(s32 c) {
+    return c >= 0 && c < 24 ? char_at_fake((u32)char_init_data[plid_data[c]].nmca) : 0;
+}
+
+static s32 char_free(u32 at, u32 pages) {
+    s32 i;
+    for (i = 0; i < 4; i++) {
+        if (resident[i].who && at < resident[i].at + resident[i].pages && resident[i].at < at + pages) {
+            return 0;
+        }
+    }
+    return at + pages <= hw_char_pool_pages;
+}
+
+/* a place for them, or -1. evict: 1: those who are not to fight may go; 2: anybody, the one not asked for for longest */
+static s32 char_place(u32 who, s32 evict) {
+    u32 pages = (hw_char_dir[who - 1].bytes + hw_char_dir[who - 1].relocs * 2 + CG_PAGE - 1) / CG_PAGE, at, n;
+    s32 i, k, best, kept, best_kept;
+    for (;;) {
+        for (n = 0; n <= hw_char_pool_pages - pages + 1; n++) {
+            at = n == 0 ? 0 : n == 1 ? hw_char_pool_pages - pages : n - 1;
+            if (char_free(at, pages)) {
+                for (i = 0; resident[i].who; i++) {
+                }
+                resident[i].who = who;
+                resident[i].at = at;
+                resident[i].pages = pages;
+                resident[i].got = 0;
+                resident[i].used = hw_frame;
+                return i;
+            }
+        }
+        best = -1;
+        best_kept = 0;
+        for (i = 0; i < 4; i++) {
+            if (resident[i].who == 0) {
+                continue;
+            }
+            kept = resident[i].who == char_of(My_char[0]) || resident[i].who == char_of(My_char[1]);
+            if (best < 0 || kept < best_kept || kept == best_kept && resident[i].used < resident[best].used) {
+                best = i;
+                best_kept = kept;
+            }
+        }
+        if (evict == 0 || best < 0 || best_kept && evict < 2) {
+            return -1;
+        }
+#ifdef LATE_TICKS       /* on the PC, whoever still looks there shall be noticed */
+        for (k = 0; k < resident[best].pages * CG_PAGE; k++) {
+            hw_char_pool[resident[best].at * CG_PAGE + k] = 0xA5;
+        }
+#endif
+        resident[best].who = 0;
+    }
+}
+
+static void char_arrive(s32 i, u32 count) {
+    u32 who = resident[i].who - 1, k;
+    u8* p = hw_char_pool + resident[i].at * CG_PAGE;
+    const u16* r = (const u16*)(p + hw_char_dir[who].bytes);
+    resident[i].got += count;
+    if (resident[i].got == resident[i].pages) {
+        for (k = 0; k < hw_char_dir[who].relocs; k++) {
+            ((u32*)p)[r[k]] += (u32)p;
+        }
+    }
+}
+
+static void char_arrived(void) {
+    char_arrive(char_coming, char_coming_count);
+}
+
+s32 char_ahead(u32 group, s32 gate, JOB* job) {
+    s32 i, k, c = group < 15 ? group : group + 1;
+    u32 who;
+    for (i = 0; i < 2; i++) {           /* Gouki has two */
+        if ((My_char[i] > 14 ? My_char[i] - 1 : My_char[i]) == group) {
+            c = My_char[i];
+        }
+    }
+    who = char_of(c);
+    if (who == 0) {
+        return 0;
+    }
+    for (i = 0; i < 4 && resident[i].who != who; i++) {
+    }
+    if (i == 4 && (i = char_place(who, gate)) < 0 || resident[i].got == resident[i].pages) {
+        return 0;
+    }
+    job->file = FILE_CGCHAR;
+    job->page = hw_char_dir[who - 1].page + resident[i].got;
+    job->count = resident[i].pages - resident[i].got;
+    if (job->count > JOB_PARTS) {
+        job->count = JOB_PARTS;
+    }
+    for (k = 0; k < job->count; k++) {
+        job->to[k] = hw_char_pool + (resident[i].at + resident[i].got + k) * CG_PAGE;
+    }
+    char_coming = i;
+    char_coming_count = job->count;
+    job->arrived = char_arrived;
+    return 1;
+}
+
+/* where they are; if they are not there the game waits, and its time stands still */
+static u8* char_need(u32 who) {
+    s32 i;
+    u32 rest;
+    for (i = 0; i < 4 && resident[i].who != who; i++) {
+    }
+    if (i == 4 || resident[i].got < resident[i].pages) {
+        load_wait();
+        if (i == 4) {
+            i = char_place(who, 2);
+        }
+        rest = resident[i].pages - resident[i].got;
+        if (rest) {
+            plat_cg_read((hw_char_dir[who - 1].page + resident[i].got) * CG_PAGE, hw_char_pool + (resident[i].at + resident[i].got) * CG_PAGE, rest * CG_PAGE);
+            char_arrive(i, rest);
+        }
+    }
+    resident[i].used = hw_frame;
+    return hw_char_pool + resident[i].at * CG_PAGE;
+}
+
+u32 hw_char_ptr(u32 p) {
+    u32 who = char_at_fake(p);
+    return who ? (u32)char_need(who) + (p - CHAR_FAKE) % CHAR_STEP : p;
+}
+
+const CHAR_INIT_ROM* hw_char_rom(s32 id) {
+    static CHAR_INIT_ROM row;
+    u32* p = (u32*)&row;
+    s32 i;
+    row = char_init_data[id];
+    for (i = 0; i < 24; i++) {          /* the pointers come first */
+        p[i] = hw_char_ptr(p[i]);
+    }
+    return &row;
+}
+#else
+s32 char_ahead(u32 group, s32 gate, JOB* job) {
+    return 0;
+}
+
+u32 hw_char_ptr(u32 p) {
+    return p;
+}
+#endif
+
 void hw_init(void) {
     cg_relocate(cg_common, CG_COMMON_END - CG_COMMON);
 }

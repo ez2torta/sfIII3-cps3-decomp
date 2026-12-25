@@ -45,9 +45,14 @@ CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
 
 # vectors.c is the SH-2 vector table
 ORDER := $(filter-out data/vectors.c,$(shell cat $(GEN)/order.txt 2>/dev/null))
-OBJS = $(ORDER:%.c=$(OBJ)/%.o)
+# the tables of the 21 fighters are read from the disc (mkchar.py); the reference has them in the program
+CHAR_KINDS = char yuca hitbox attbox attr
+CHAR_NOT = effect_char ef13_hitbox ef13_attbox ef13_attr bonus_char stage_char scene_char
+CHAR_OBJS = $(if $(filter be,$(HOST)),,$(filter $(foreach k,$(CHAR_KINDS),$(OBJ)/data/%_$(k).o),$(filter-out $(CHAR_NOT:%=$(OBJ)/data/%.o),$(ORDER:%.c=$(OBJ)/%.o))))
+OBJS = $(filter-out $(CHAR_OBJS),$(ORDER:%.c=$(OBJ)/%.o)) $(if $(filter be,$(HOST)),,$(OBJ)/plat/chars.o)
+CGALL = $(OUT)/cgall-$(HOST).bin
 
-all: $(ELF)
+all: $(ELF) $(if $(filter be,$(HOST)),,$(CGALL))
 
 # run this first, by itself: the object list comes from its output
 prep:
@@ -64,8 +69,8 @@ $(ELF): $(OBJ)/game.o $(filter-out %/kernel.o,$(PLAT))
 	$(KOS_CC) $(KOS_CFLAGS) $(KOS_LDFLAGS) $(DC_ALIAS:%=-Wl,--defsym,%) -o $@ $^ $(KOS_LIBS)
 	$(KOS_SIZE) $@
 
-cdi: $(ELF) $(OUT)/gfx.bin
-	mkdir -p $(OUT)/disc && cp $(OUT)/cgchar-le.bin $(OUT)/disc/CGCHAR.BIN
+cdi: $(ELF) $(CGALL) $(OUT)/gfx.bin
+	mkdir -p $(OUT)/disc && cp $(CGALL) $(OUT)/disc/CGCHAR.BIN
 	cp -u $(OUT)/gfx.bin $(OUT)/disc/GFX.BIN
 	$(KOS_OBJCOPY) -R .stack -O binary $< $(ELF).bin        # mkdcdisc fails on this program's ELF
 	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -f $(OUT)/disc/GFX.BIN -o $(ELF).cdi -n SF3GAME -N
@@ -73,7 +78,7 @@ cdi: $(ELF) $(OUT)/gfx.bin
 # CHECK=n: the check line of host.c every n frames on the serial port. LOG=1: times and disc readings. SCRIPT=file: play an
 # input script. FORCE=fight,ending: force.c, with a script
 $(OBJ)/plat/dc.o: dc.c hw.h video.h sound.h load.h $(SCRIPT)
-	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(PERF),-DPERF) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
 	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
@@ -84,19 +89,28 @@ $(OBJ)/%.o: $(GEN)/%.c $(wildcard $(GEN)/include/*.h)
 	$(CC) $(GAME_FLAGS) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/kernel.o: kernel.c hw.h load.h
-	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DLATE_TICKS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
+	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DLATE_TICKS) $(if $(filter be,$(HOST)),,-DCHARS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h sound.h
 	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -c -o $@ $<
 
 $(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h
-	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
+	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"$(if $(filter be,$(HOST)),cgchar-be,cgall-$(HOST)).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
 
 $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h fighters.h
 	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)
 	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -DSND_FILE='"$(notdir $(SND))"' -c -o $@ $<
+
+$(OBJ)/plat/chars.S $(OBJ)/plat/chars.bin &: ../tools/mkchar.py $(CHAR_OBJS) $(OUT)/cgchar-le.bin
+	$(PY) $< $(OBJ) $(GEN)/order.txt $$(($$(stat -c %s $(OUT)/cgchar-le.bin) / 32768)) $(OBJ)/plat/chars.bin $(OBJ)/plat/chars.S
+
+$(OBJ)/plat/chars.o: $(OBJ)/plat/chars.S
+	$(CC) -c -o $@ $<
+
+$(CGALL): $(OUT)/cgchar-le.bin $(OBJ)/plat/chars.bin
+	cat $^ > $@
 
 $(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)/cg-$*.bin $(OUT)/cgchar-$*.bin $*

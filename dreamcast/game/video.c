@@ -306,6 +306,7 @@ static s32 page_here(u32 page) {
         want[wants++] = page;
     }
     missing = 1;
+    video_stats.page = page;
     return 0;
 }
 
@@ -788,7 +789,7 @@ typedef struct {
     u8 w, h, top, lines, flip, layer;
 } UNDER;
 #define UNDERS 2048
-static UNDER under[UNDERS];
+static UNDER under_of[2][UNDERS] __attribute__((aligned(4))), *under = under_of[0];         /* of this frame and of the one before */
 static u32 unders, orders;
 static u32 warm_at;
 static s32 in_layer;
@@ -797,13 +798,15 @@ static s32 in_layer;
 #define SHADE_WORDS 24
 static u32 shade[SHADE_LINES][SHADE_WORDS];
 #define SHADES 512
-static struct { s16 x, y; u16 tile; u8 w, h, top, lines, flip; } shades[SHADES];
+typedef struct { s16 x, y; u16 tile; u8 w, h, top, lines, flip, none; } SHADE;
+static SHADE shades[SHADES] __attribute__((aligned(4)));
 static u32 shade_count;
 
 /* the shape of the shadows' tiles, a bit for each dot: some screens have more than a hundred of them, and unpacking them for
    every frame took too long */
 #define SHAPES 512
 static s32 parts_good;
+static u32 shapes_changed;             /* counts the changes of tiles whose shape was known */
 static struct { u16 known, line[16]; } shape[SHAPES];      /* by the low bits of the tile; known: the tile + 1 */
 
 static void shape_forget(u32 first, u32 count) {
@@ -811,6 +814,7 @@ static void shape_forget(u32 first, u32 count) {
     for (i = first; i < first + count; i++) {
         if (shape[i % SHAPES].known == i + 1) {
             shape[i % SHAPES].known = 0;
+            shapes_changed++;
         }
     }
 }
@@ -842,7 +846,8 @@ static s32 slot_get(u32 tile, u32 pal);
 
 /* The passes that prepare a frame and draw it find the same: what the first cut is kept for the second. */
 #define PARTS 1024
-static struct { u16 under, batch; s16 l, t, r, b; } part[PARTS];
+typedef struct { u16 under, batch; s16 l, t, r, b; } PART;
+static PART part_of[2][PARTS], *part = part_of[0];
 static u32 parts, batch, part_at;
 
 static void part_draw(const UNDER* q, s32 l, s32 t, s32 r, s32 b) {
@@ -946,6 +951,80 @@ static void shade_line(u32 bits, s32 w, s32 dx, u32 flip, s32 x) {
     }
 }
 
+/* What the frame before had, and the parts it was cut into. While a super art's flash darkens the screen nothing in the
+   background moves, and the cut, 3 ms, comes out the same. */
+#define BATCHES 16
+static struct {
+    u32 batches, shades, changed;       /* shades: in all */
+    s32 good, w, h;
+    struct { u32 unders, shade, shades, part, parts; } batch[BATCHES];
+    SHADE shade[SHADES];
+} cuts_of[2], *cuts = &cuts_of[0];
+static u32 same_unders;                 /* so many of the frame's are those of the frame before */
+
+static s32 same_words(const void* a, const void* b, u32 bytes) {
+    const u32 *p = a, *q = b;
+    for (; bytes; bytes -= 4) {
+        if (*p++ != *q++) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* a new frame: this one becomes the one before */
+static void cuts_begin(void) {
+    u32 k = cuts == &cuts_of[0];
+    cuts->batches = batch;
+    cuts->good = parts_good && batch <= BATCHES && cuts->shades <= SHADES;
+    cuts = &cuts_of[k];
+    cuts->changed = shapes_changed;     /* now: the game changes them between two frames */
+    cuts->w = view_w;
+    cuts->h = view_h;
+    under = under_of[k];
+    part = part_of[k];
+    cuts->shades = 0;
+    same_unders = 0;
+}
+
+/* notes a batch down; 1: it was the same in the frame before, and its parts are copied */
+static s32 cuts_same(void) {
+    u32 k = cuts == &cuts_of[0], n = batch - 1, i, was = 0xFFFF;
+    __typeof__(cuts) old = &cuts_of[k];
+    if (n >= BATCHES || cuts->shades + shade_count > SHADES) {
+        cuts->shades = SHADES + 1;
+        return 0;
+    }
+    cuts->batch[n].unders = unders;
+    cuts->batch[n].shade = cuts->shades;
+    cuts->batch[n].shades = shade_count;
+    cuts->batch[n].part = parts;
+    for (i = 0; i < shade_count; i++) {
+        cuts->shade[cuts->shades++] = shades[i];
+    }
+    if (!old->good || old->changed != shapes_changed || old->w != view_w || old->h != view_h || n >= old->batches || old->batch[n].unders != unders
+        || old->batch[n].shades != shade_count || !same_words(old->shade + old->batch[n].shade, shades, shade_count * sizeof(SHADE))) {
+        return 0;
+    }
+    while (same_unders < unders && same_words(under + same_unders, under_of[k] + same_unders, sizeof(UNDER))) {
+        same_unders++;
+    }
+    if (same_unders < unders || parts + old->batch[n].parts > PARTS) {
+        return 0;
+    }
+    for (i = 0; i < old->batch[n].parts; i++) {
+        const PART* p = &part_of[k][old->batch[n].part + i];
+        part[parts] = *p;
+        part[parts++].batch = batch;
+        if (p->under != was) {
+            was = p->under;
+            slot_get(under[was].tile, under[was].pal | 0x200);
+        }
+    }
+    cuts->batch[n].parts = old->batch[n].parts;
+    return 1;
+}
+
 /* the shadows noted down since the last thing that was not one: all their dots together, so that two darken once */
 static void shades_draw(void) {
     s32 low = 0x7FFF, high = -0x7FFF, from, y, x, i;
@@ -957,6 +1036,10 @@ static void shades_draw(void) {
         for (; part_at < parts && part[part_at].batch == batch; part_at++) {
             part_draw(&under[part[part_at].under], part[part_at].l, part[part_at].t, part[part_at].r, part[part_at].b);
         }
+        shade_count = 0;
+        return;
+    }
+    if (preparing && cuts_same()) {
         shade_count = 0;
         return;
     }
@@ -1003,6 +1086,9 @@ static void shades_draw(void) {
                 shade_quad(q, from, from + lines);
             }
         }
+    }
+    if (preparing && batch <= BATCHES) {
+        cuts->batch[batch - 1].parts = parts - cuts->batch[batch - 1].part;
     }
     shade_count = 0;
 }
@@ -1210,6 +1296,9 @@ static void draw_text(void) {
 static void draw_list(void) {
     const u16* l = hw_sprite_list;
     u32 i, j;
+    if (preparing) {
+        cuts_begin();
+    }
     unders = orders = shade_count = batch = part_at = warm_at = 0;
     if (preparing) {
         parts = 0;
@@ -1258,6 +1347,11 @@ s32 video_draw(void) {
     /* a page takes a while to come; time does not get better by waiting when the picture is another in each frame */
     if ((missing && again < 12) || (unready && again < 4)) {
         again++;
+        if (missing) {
+            video_stats.no_page++;
+        } else {
+            video_stats.no_time++;
+        }
         return 0;
     }
     again = 0;

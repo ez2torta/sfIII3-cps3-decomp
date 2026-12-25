@@ -101,18 +101,27 @@ therefore never waits for the picture: when a frame takes too long its drawing i
 not enough the screen keeps the frame before (`video_draw`), and long streams are gone through ahead in idle time
 (`video_idle`). The opening's sound stays within 5 ms of MAME's.
 
-`make cdi DIAG=1` builds a disc that checks its own copies and shows the counters on the screen; `STAGE=n` (PC) and the
+`make cdi PERF=1` builds one with a strip at the foot of the screen: pictures in the last second, the longest preparing, drawing,
+GPU and game times in ms, and the pictures left out because the frame was late (L), there was no time to unpack (T) or a page was
+missing (P). Under it a bar code has the same numbers for that very picture; `../tools/perfread.py <video>` reads them from a
+recording, so what the disc drew can be told from what the emulator or the recorder lost. `make cdi DIAG=1` builds a disc that checks its own copies and shows the counters on the screen; `STAGE=n` (PC) and the
 third number of `FORCE` choose the stage.
 
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 140 graphics pages fit in main RAM and 97 more
-in video RAM, next to 40 atlases of unpacked tiles (with 32 none was missed in the tests; with 64 the pages of two large fighters did not fit).
+read by 32 KB pages, the fighters' between the selection and the match. 202 graphics pages fit in main RAM and 64 more
+in video RAM, next to 56 atlases of unpacked tiles.
 `fighters.h`, made by `../tools/mkfighters.py`, has each fighter's pages by how often matches use them: the most used are
 read first and thrown out last, and those that no trace has shown are read after the fight has begun. A page that is
 missing when a frame needs it is asked for, and the screen keeps the frame before until it comes: the game goes on.
-Main RAM is nearly full.
+Main RAM is nearly full: `GFX_FRAMES` in `video.h` is what gives way.
+
+The scripts and hit boxes of the 21 fighters (2.6 MB) are not in the program either. `../tools/mkchar.py` takes them out of the
+compiled objects into packages at the end of `CGCHAR.BIN`, and `kernel.c` keeps two, the largest pair needs 416 KB. The game
+finds them only through `char_init_data`, in `CHARID.c`, where `hw_char_rom` reads what is missing. In the program their names
+are addresses without memory behind, so any other use of them stops the PC build, which also fills with A5 what it throws out.
+What effects, super art flashes, stages and menus use stays in memory.
 
 ## How it is checked
 

@@ -12,6 +12,7 @@ s32 force_fight = -1, force_ending;
 s32 force_hands_off;
 s32 force_stage = -1;          /* the matches are there */
 s32 force_pair[2];             /* and between these, if not 0 */
+s32 force_super;               /* 1 to 3: player 1 has this super art, always ready, and nobody loses health */
 
 void force_frame(void) {
     if (force_stage >= 0 && G_No0 == G0_GAME && (G_No1 == G1_SELECT || G_No1 == G1_NEXT_CPU)) {
@@ -20,6 +21,15 @@ void force_frame(void) {
     if (force_pair[0] && G_No0 == G0_GAME && (G_No1 == G1_SELECT || G_No1 == G1_NEXT_CPU)) {
         My_char[0] = force_pair[0];
         My_char[1] = force_pair[1];
+    }
+    if (force_super && G_No0 == G0_GAME) {
+        Super_Arts[0] = force_super - 1;
+        if (G_No1 == G1_FIGHT && Allow_a_battle_f) {
+            if (super_arts[0].store == 0 && super_arts[0].gauge.s.h < super_arts[0].gauge_len - 1) {
+                super_arts[0].gauge.s.h = super_arts[0].gauge_len - 1;
+            }
+            plw[0].wu.vital_new = plw[1].wu.vital_new = 160;
+        }
     }
     if (force_fight < 0) {
         return;

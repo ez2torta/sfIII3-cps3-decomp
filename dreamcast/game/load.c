@@ -34,6 +34,7 @@ static JOB job;
 static s32 busy;
 static s32 budget;      /* readings left: a plan too large for the memory would go round for ever */
 static u32 rest;        /* everything was there: do not look again until this frame */
+static u32 hold;        /* nothing ahead until this frame */
 
 static void add(u32 what) {
     if (planned < PLAN) {
@@ -133,6 +134,8 @@ static void plan_game(void) {
         break;
     case G1_SELECT:
     case G1_NEXT_CPU:
+    case G1_AFTER_BONUS:
+    case G1_NEXT_Q:
         add(SCENE_MENUS);
         if (G_No1 == G1_NEXT_CPU && Bonus_Type) {
             add_bonus(Bonus_Type);
@@ -219,6 +222,7 @@ static void plan_make(void) {
 }
 
 /* what is used most of everything first, and last what the fighters hardly ever show: two large ones do not fit whole */
+static s32 gating;
 static s32 plan_job(u32 least) {
     u32 i, n, w;
     video_pass();
@@ -226,7 +230,7 @@ static s32 plan_job(u32 least) {
         n = plan[i] - 1;
         if (n >= FIGHTER) {
             n -= FIGHTER;
-            if (cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
+            if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
         } else if (video_pages_ahead(scenes[n].pages, &job) || sound_codes_ahead(scenes[n].codes, &job)) {
@@ -264,6 +268,9 @@ static u32 gate_needs(void) {
             return 1;
         case G1_NEXT_CPU:
             return Bonus_Type ? 2 : 1;
+        case G1_AFTER_BONUS:
+        case G1_NEXT_Q:
+            return 1;
         default:
             return 0;
         }
@@ -288,6 +295,9 @@ s32 load_gate(void) {
     if (now == was) {
         return 0;
     }
+    if (G_No0 == G0_GAME && (G_No1 == G1_NEXT_CPU || G_No1 == G1_AFTER_BONUS || G_No1 == G1_NEXT_Q)) {
+        hold = hw_frame + 45;           /* the last scene's tune still sounds: the next one would take its samples */
+    }
     was = now;
     needs = gate_needs();
     if (needs == 0) {
@@ -299,7 +309,11 @@ s32 load_gate(void) {
         plan[i] = 0;                    /* the next plan_make puts them back */
     }
     sound_yield(needs == PLAN);         /* a whole scene; into a menu, what sounds goes on */
+    if (G_No0 == G0_GAME && G_No1 == G1_AFTER_BONUS) {
+        sound_keep(scenes[Bonus_Type == BONUS_PARRY ? SCENE_SEAN : SCENE_CAR].codes);
+    }
     /* what no match has shown yet can come later */
+    gating = 1;
     for (i = 0; i < 250 && (sound_missing(&job) || plan_job(2)); i++) {
         if (i == 0) {
             sound_hush();
@@ -310,6 +324,7 @@ s32 load_gate(void) {
         load_wait();
         waited = 1;
     }
+    gating = 0;
     sound_yield(0);
     if (needs == PLAN) {
         budget = 30;    /* not without end: what does not fit would throw out what the scene is using */
@@ -332,7 +347,7 @@ void load_poll(void) {
     }
     if (video_missing(&job) || sound_missing(&job)) {
         busy = 1;
-    } else if (budget > 0 && hw_frame >= rest) {
+    } else if (budget > 0 && hw_frame >= rest && hw_frame >= hold) {
         busy = plan_job(1);
         if (busy) {
             budget--;

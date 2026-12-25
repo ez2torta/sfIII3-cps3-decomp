@@ -171,6 +171,13 @@ sub("src/EFFK2.c", r"char_move_cmja\(&ewk->wu\);", "{\n            hw_call_se_de
 for name in ("se_3", "EFFK2"):
     files[f"src/{name}.c"] = '#include "hw.h"\n' + files[f"src/{name}.c"]
 
+# ---- the fighters' tables come from the disc, by the one place that looks for them (kernel.c, tools/mkchar.py)
+if LE:
+    sub("src/CHARID.c", r"const CHAR_INIT_ROM\* cdat = &char_init_data\[wk->charset_id\];",
+        "const CHAR_INIT_ROM* hw_char_rom();\n    const CHAR_INIT_ROM* cdat = hw_char_rom(wk->charset_id);", 2)
+    sub("src/CMD_MAIN.c", r"= (dbg_pl_char_tbl\[dbg_pl->player_number\]\[\d\]);", r"= (const u32*)hw_char_ptr((u32)\1);", 10)
+
+
 # divisions whose divisor is 0 in normal play (the PC build traps on any that is missing here)
 def divide(name, old, a, b):
     text(name, old, f"HW_DIV({a}, {b})")

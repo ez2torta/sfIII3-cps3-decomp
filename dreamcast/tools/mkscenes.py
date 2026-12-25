@@ -13,6 +13,10 @@ FIGHTERS = set(range(256, 1392)) - {1021, 1022, 1023}
 COMMON = {1376, 1394, 1397, 1398, 1399, *range(1421, 1425), 1430, 1431, *range(1433, 1437), 1485, 1486, 1959, 1960, 1961}
 STAGES = range(1776, 1952)          # the backgrounds
 
+# seen in longer traces than the ones the table was made from: the end of the car, and its music
+MORE_PAGES = {"CAR": [169, *range(1437, 1441), 1445, 1446, 1505, 2007, 2029], "SEAN": [169]}
+MORE_CODES = {"CAR": [100, 143, 169, 120]}
+
 pages, codes = collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(lambda: collections.defaultdict(set))
 first, runs = {}, collections.defaultdict(set)
 line = re.compile(r"PG ([UC]) (\d+) (\d+) G(\d+)\.(\d+)\.(\d+) stage (\d+)\.\d+ bonus (\d+) end (\d+)")
@@ -56,6 +60,8 @@ for s in NAMES:
         c = [min(c), min(c) + 1]            # the music of the odd and the even rounds
     elif s.startswith("ENDING") and 46 not in c:
         c.append(46)                        # the staff roll, when the trace ended before
+    p = sorted({*p, *MORE_PAGES.get(s, [])})
+    c += [n for n in MORE_CODES.get(s, []) if n not in c]
     out = []
     for n in p:
         if out and n == sum(out[-1]):

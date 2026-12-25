@@ -120,7 +120,12 @@ static u8 twiddle[256];
 static float scale_x, scale_y;
 static pvr_dr_state_t dr;
 static u32 wait_us, draw_us, draw_max, draw_sum, tiles_max;
+static u32 drawing_us = 5000;   /* the last picture, without the preparing */
 static uint64_t draw_start;
+static uint64_t vblank;         /* when the frame began */
+#ifdef PERF
+static uint64_t perf_from;
+#endif
 
 static inline u32 argb(u32 c) {
     return 0x8000 | (c & 31) << 10 | (c & 0x3E0) | (c >> 10 & 31);
@@ -520,6 +525,102 @@ static void diag_draw(void) {
 }
 #endif
 
+#ifdef PERF
+/* PERF=1: a strip at the foot of the screen with the times of the last second, and a bar code of this very frame that
+ * ../tools/perfread.py reads from a recording: 4 rows of 40 cells, the first one fixed, then 8 bit numbers, high bit first */
+static struct {
+    u32 prep, draw, wait, game, gpu, start;     /* us */
+    u32 late, no_time, no_page, shown;
+} perf, perf_worst;
+
+static void perf_draw(void) {
+    static u16 bars[64 * 8] __attribute__((aligned(32))), text[512 * 16] __attribute__((aligned(32)));
+    static pvr_ptr_t bars_mem[4], text_mem;
+    static u32 turn, late, no_time, no_page, second;
+    pvr_sprite_cxt_t cx;
+    pvr_sprite_hdr_t hdr, *out;
+    pvr_stats_t st;
+    char s[80];
+    u32 v[15], i, k;
+    if (!text_mem) {
+        text_mem = pvr_mem_malloc(sizeof(text));
+        for (i = 0; i < 4; i++) {
+            bars_mem[i] = pvr_mem_malloc(sizeof(bars));
+        }
+        if (!text_mem || !bars_mem[3]) {
+            plat_fatal("video memory for PERF");
+        }
+    }
+    pvr_get_stats(&st);
+    perf.gpu = st.rnd_last_time / 1000;
+    perf.prep = draw_start - perf_from;
+    perf.start = perf_from - vblank;
+    perf.wait = wait_us;
+    perf.shown++;
+#define WORST(f) perf_worst.f = perf.f > perf_worst.f ? perf.f : perf_worst.f
+    WORST(prep); WORST(draw); WORST(gpu); WORST(game);
+    v[0] = hw_frame >> 8;
+    v[1] = hw_frame;
+    v[2] = (perf.late - late < 15 ? perf.late - late : 15) << 4 | (video_stats.no_time - no_time < 15 ? video_stats.no_time - no_time : 15);
+    v[3] = (video_stats.no_page - no_page < 15 ? video_stats.no_page - no_page : 15) << 4 | (video_stats.page >> 8 & 15);
+    v[4] = video_stats.page;
+    v[5] = perf.prep / 100;
+    v[6] = perf.draw / 100;             /* of the picture before */
+    v[7] = perf.game / 20;
+    v[8] = perf.gpu / 100;
+    v[9] = video_stats.tiles / 2;
+    v[10] = perf.wait / 100;
+    v[11] = perf.start / 100;
+    v[12] = video_stats.quads / 16;     /* so far: without the text */
+    v[13] = G_No1 << 4 | (G_No2 & 15);
+    v[14] = 0x5A;
+    late = perf.late;
+    no_time = video_stats.no_time;
+    no_page = video_stats.no_page;
+    for (i = 0; i < 15; i++) {
+        v[i] = v[i] > 255 && i >= 5 && i != 13 ? 255 : v[i] & 255;
+        v[14] ^= i < 14 ? v[i] : 0;
+    }
+    for (i = 0; i < 40; i++) {
+        bars[i] = i & 1 ? 0 : 0xFFFF;
+        for (k = 0; k < 3; k++) {
+            bars[(k + 1) * 64 + i] = v[k * 5 + i / 8] >> (7 - i % 8) & 1 ? 0xFFFF : 0;
+        }
+    }
+    turn = (turn + 1) & 3;
+    pvr_txr_load(bars, bars_mem[turn], sizeof(bars));
+    if (hw_frame - second >= 60) {
+        snprintf(s, 64, "FPS%3u PREP%2u.%u DRAW%2u.%u GPU%2u.%u GAME%2u.%u L%u T%u P%u", perf.shown * 60 / (hw_frame - second), perf_worst.prep / 1000, perf_worst.prep / 100 % 10,
+                 perf_worst.draw / 1000, perf_worst.draw / 100 % 10, perf_worst.gpu / 1000, perf_worst.gpu / 100 % 10, perf_worst.game / 1000, perf_worst.game / 100 % 10, perf.late - perf_worst.late,
+                 video_stats.no_time - perf_worst.no_time, video_stats.no_page - perf_worst.no_page);
+        memset(text, 0, sizeof(text));
+        minifont_draw_str(text, 512, s);
+        pvr_txr_load(text, text_mem, sizeof(text));
+        memset(&perf_worst, 0, sizeof(perf_worst));
+        perf_worst.late = perf.late;
+        perf_worst.no_time = video_stats.no_time;
+        perf_worst.no_page = video_stats.no_page;
+        perf.shown = 0;
+        second = hw_frame;
+    }
+    for (i = 0; i < 2; i++) {
+        const float line = lines_out / 480;
+        last_state = ~0u;
+        pvr_sprite_cxt_txr(&cx, PVR_LIST_PT_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, i ? 512 : 64, i ? 16 : 8, i ? text_mem : bars_mem[turn], PVR_FILTER_NONE);
+        cx.gen.culling = PVR_CULLING_NONE;
+        pvr_sprite_compile(&hdr, &cx);
+        out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
+        *out = hdr;
+        pvr_dr_commit(out);
+        if (i) {
+            quad(0, 432 * line, 1024, 448 * line, 250, 0, 0, 1, 1);
+        } else {
+            quad(0, 448 * line, 1280, 480 * line, 250, 0, 0, 40 / 64.0f, 0.5f);
+        }
+    }
+}
+#endif
+
 void vb_end(void) {
     u32 scan = scanlines && lines_out == 480 && size_now != SIZE_FULL;
     frame_draw();
@@ -528,6 +629,9 @@ void vb_end(void) {
     }
 #ifdef DIAG
     diag_draw();
+#endif
+#ifdef PERF
+    perf_draw();
 #endif
     pvr_dr_finish();
     pvr_list_finish();
@@ -804,12 +908,11 @@ static void read_controls(u16* io) {
 static u32 last;
 static u32 skipped;
 
-static uint64_t vblank;         /* when the frame began */
 
-#define UNPACK_US 9000          /* since then: the drawing itself needs up to 5 ms */
-
+/* since then: the drawing itself, which takes as long as the last one, must still end in the same frame */
 s32 plat_time_up(void) {
-    return timer_us_gettime64() - vblank > UNPACK_US;
+    u32 limit = 15900 - drawing_us;
+    return timer_us_gettime64() - vblank > (limit > 11500 ? 11500 : limit);
 }
 
 #define TOUCH_US 11000          /* after the vertical blank, which starts the drawing of the frame before */
@@ -852,12 +955,13 @@ void plat_frame(void) {
         }
     }
 #ifdef FORCE
-    static const s32 forced[5] = { FORCE };         /* fight, ending, stage (-1: any), and two fighters */
+    static const s32 forced[6] = { FORCE };         /* fight, ending, stage (-1: any), two fighters, and a super art (0: none) */
     force_fight = forced[0];
     force_ending = forced[1];
     force_stage = forced[2];
     force_pair[0] = forced[3];
     force_pair[1] = forced[4];
+    force_super = forced[5];
     force_frame();
 #endif
 #ifdef CHECK
@@ -881,14 +985,27 @@ void plat_frame(void) {
     if (load_gate()) {
         last = pvr_get_vbl_count();
     }
+#ifdef PERF
+    perf_from = timer_us_gettime64();
+    perf.game = frame_us;
+#endif
     if ((u32)pvr_get_vbl_count() != last) {
         skipped++;
+#ifdef PERF
+        perf.late++;
+#endif
         draw_start = timer_us_gettime64();
         wait_us = 0;
     } else if (!video_draw()) {
         skipped++;
         draw_start = timer_us_gettime64();
         wait_us = 0;
+    } else {
+        drawing_us = timer_us_gettime64() - draw_start - wait_us;
+        drawing_us = drawing_us > 6900 ? 6900 : drawing_us;
+#ifdef PERF
+        perf.draw = drawing_us;
+#endif
     }
     load_poll();
     draw_us = timer_us_gettime64() - draw_start - wait_us;

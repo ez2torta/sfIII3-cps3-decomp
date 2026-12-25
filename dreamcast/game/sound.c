@@ -436,6 +436,15 @@ s32 sound_ahead(u32 group, JOB* job) {
     return ahead_job(next_ahead, tick, job);     /* what load.c wants more has just been marked with this tick */
 }
 
+void sound_keep(const u16* codes) {
+    u32 i;
+    for (; *codes; codes++) {
+        for (i = sound_sets.code[*codes]; i < (&sound_sets.code[*codes])[1]; i++) {
+            place[sound_sets.list[i]].used = tick;
+        }
+    }
+}
+
 s32 sound_codes_ahead(const u16* codes, JOB* job) {
     u32 r[64][2];
     for (ahead_n = 0; codes[ahead_n] && ahead_n < 64; ahead_n++) {

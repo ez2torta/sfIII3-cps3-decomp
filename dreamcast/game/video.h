@@ -10,17 +10,17 @@
 #define GFX_PAGES   2048
 #define WORTHS      4               /* how much each page is wanted in memory: 3 the most, 0 not in the plan */
 #ifndef GFX_FRAMES
-#define GFX_FRAMES  140             /* pages in memory at once */
+#define GFX_FRAMES  202             /* pages in memory at once */
 #endif
 
 #ifndef GFX_SPARE
-#define GFX_SPARE   97              /* and more of them in video memory, to copy back when needed */
+#define GFX_SPARE   64              /* and more of them in video memory, to copy back when needed */
 #endif
 
 /* An atlas is a 256x256 picture of 256 tiles of 16x16, with 256 colours of its own: four palettes of 64.
    Tile n of an atlas is at the position whose bits are n's, taken in turn (the PowerVR's order), y first. */
 #ifndef ATLASES
-#define ATLASES     40
+#define ATLASES     56
 #endif
 #define PALETTES    2048
 
@@ -38,6 +38,7 @@ s32 plat_time_up(void);                         /* the frame's time for unpackin
 
 typedef struct {
     u32 page_loads, page_backs, unpacked, scanned, tiles, palettes, quads, atlas_evictions, lost;
+    u32 no_time, no_page, page;     /* pictures left for the next frame since the start, by why; the last page that was missing */
 } VIDEO_STATS;
 extern VIDEO_STATS video_stats;                 /* of the last frame, plus the loads since the one before */
 
