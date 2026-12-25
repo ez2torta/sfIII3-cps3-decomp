@@ -218,9 +218,9 @@ void sbench_report(void) {
     }
     fprintf(stderr,
             "SOUND ticks with sound %u; loudness within %.2f dB in half of them, %.2f dB in 99%%, over 4 dB in %u; error %.1f dB below the signal; "
-            "peaks %.2f %.2f, clipped %u %u; loads %u (%u KB) evictions %u late %u unknown %u lost %u\n",
+            "peaks %.2f %.2f, clipped %u %u; loads %u (%u KB) evictions %u late %u unknown %u lost %u; store %u KB, brought %u, at most %u bytes in a tick\n",
             all, p50 / 4.0, p99 / 4.0, ({ for (n = 0, i = 16; i < 64; i++) n += level_hist[i]; n; }), 10 * log10(sig / (err + 1e-9)), peak[0], peak[1], clipped[0], clipped[1],
-            sound_stats.loads, sound_stats.bytes >> 10, sound_stats.evictions, sound_stats.late, sound_stats.unknown, sound_stats.lost);
+            sound_stats.loads, sound_stats.bytes >> 10, sound_stats.evictions, sound_stats.late, sound_stats.unknown, sound_stats.lost, sound_stats.stored >> 10, sound_stats.brought, sound_stats.copy_bytes);
     for (i = 0; i < 2; i++) {
         if (wav[i]) {
             wav_header(wav[i], frames);

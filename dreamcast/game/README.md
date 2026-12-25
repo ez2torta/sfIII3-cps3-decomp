@@ -64,6 +64,12 @@ right). The ARM processor is not used. Sound RAM holds the samples of the common
 The addresses there are multiples of 32, which the copy needs, and the key bits are written last and checked: the chip clears
 them by itself when a channel ends.
 
+A match has its samples laid out in advance, without holes (`sound_match`): what every match uses, the announcer, both
+fighters and the music of both rounds. For about a fifth of the pairs that is too much, by up to 310 KB (Hugo and Urien). Some of
+their voices then stay in main RAM, not compressed, in pages that the graphics lend for that match (`video_lend`), and take turns
+in the last 64 KB of sound RAM: 4 KB are copied before the note starts, and 4 KB more each tick while it plays.
+`PAIR=a,b` and `SOUNDCUT=<KB>` try it on the PC.
+
 `sbench.c` mixes on the PC what the arcade's chip would play, with the formulas of MAME's driver, and what the AICA's
 registers would: `game-le <frames> -g gfx.bin -w <dir>` compares the loudness of every tick and writes both as WAV.
 
@@ -100,7 +106,7 @@ third number of `FORCE` choose the stage.
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 136 graphics pages fit in main RAM and 48 more
+read by 32 KB pages, the fighters' between the selection and the match. 141 graphics pages fit in main RAM and 48 more
 in video RAM. The largest pairs (Gouki and Urien) need more than that and will read the disc during the match.
 Main RAM is nearly full: about 0.5 MB is left.
 

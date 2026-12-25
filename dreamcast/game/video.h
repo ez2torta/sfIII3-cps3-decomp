@@ -9,7 +9,7 @@
 #define GFX_PAGE    0x8000          /* the compressed graphics are read from the disc in pages of this size */
 #define GFX_PAGES   2048
 #ifndef GFX_FRAMES
-#define GFX_FRAMES  136             /* pages in memory at once */
+#define GFX_FRAMES  141             /* pages in memory at once */
 #endif
 
 #ifndef GFX_SPARE
@@ -28,6 +28,7 @@ void video_chr_dma(u32 ctrl, u32 dst, u32 src);
 void video_color_dma(u32 src, u32 dst, u32 count, u32 fade);
 void video_preload(u32 first, u32 count);       /* pages to have in memory before they are needed */
 void video_fighter(u32 group);                  /* a fighter's graphics, and those that every match uses */
+u8* video_lend(u32 pages);                      /* the last pages of that memory for another use, from now on; 0: all back */
 s32 video_draw(void);                           /* the frame, from hw.h's memories; 0 if left for the next */
 s32 video_idle(void);                           /* a little work ahead (0.5 ms); 0 if there is none */
 s32 plat_time_up(void);                         /* the frame's time for unpacking is over */

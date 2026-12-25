@@ -857,10 +857,12 @@ void plat_frame(void) {
         }
     }
 #ifdef FORCE
-    static const s32 forced[] = { FORCE, -1 };      /* the stage may follow */
+    static const s32 forced[5] = { FORCE };         /* fight, ending, stage (-1: any), and two fighters */
     force_fight = forced[0];
     force_ending = forced[1];
     force_stage = forced[2];
+    force_pair[0] = forced[3];
+    force_pair[1] = forced[4];
     force_frame();
 #endif
 #ifdef CHECK
@@ -875,8 +877,8 @@ void plat_frame(void) {
     pvr_get_stats(&st);
     gpu_us = st.rnd_last_time / 1000 > gpu_us ? st.rnd_last_time / 1000 : gpu_us;
     if (hw_frame % 60 == 0) {
-        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; skipped %u; sound %u us, late %u, lost %u; heap %u; GPU %u us\n", hw_frame, G_No0, G_No1, G_No2,
-               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, skipped, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena, gpu_us);
+        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; skipped %u; sound %u us, late %u, lost %u, store %u, brought %u, copy %u us; heap %u; GPU %u us\n", hw_frame, G_No0, G_No1, G_No2,
+               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, skipped, sound_max, sound_stats.late, sound_stats.lost, sound_stats.stored, sound_stats.brought, sound_stats.copy_us, mallinfo().arena, gpu_us);
         sound_max = gpu_us = 0;
         frame_sum = frame_max = draw_sum = draw_max = tiles_max = 0;
     }

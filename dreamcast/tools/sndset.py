@@ -125,6 +125,8 @@ def users(need):
             name = VOICES[(k - 352) // 32]
             for f in ("Akuma", "Shin Akuma") if name == "Akuma" else (name,):
                 voice[f] |= s
+    # heard in matches, though the walk above does not find them: 86 with several stages' music, 42 in entrances
+    common |= {42, 86}
     return voice, common, unused, music, shared
 
 

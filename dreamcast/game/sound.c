@@ -6,6 +6,10 @@
  * are fine but its panning is coarse, so each voice takes two channels, one for each side.
  */
 
+#include <string.h>
+#ifdef TRACE
+#include <stdio.h>
+#endif
 #include "structs.h"
 #include "work.h"
 #include "romdata.h"
@@ -41,11 +45,17 @@ static PLACE place[SAMPLES];
 static u16 by_place[SAMPLES];   /* those there, in order */
 static u32 placed, tick = 1;
 static u32 key_now;
+static u32 cut;                 /* voices that a gate has silenced for good: their sample is gone */
+static s32 yield;               /* a gate: nothing that sounds has to be kept */
+static u32 home[SAMPLES];       /* where a sample of the coming match goes; 0: anywhere */
 static u16 voice_sample[VOICES];
 static float voice_pos[VOICES]; /* where each voice must be, in samples */
 static float voice_step[VOICES];       /* samples per microsecond */
 static u32 voice_ended;
 static u32 pair_now[2];         /* the fighters of the match */
+
+u32 sound_ram_end = SOUND_RAM;  /* the test bench makes it smaller */
+static u32 limit = SOUND_RAM;   /* the end of the part for samples that stay */
 
 static u32 length_of(u32 id) {
     return snd_sample_rom_tbl[id].end - snd_sample_rom_tbl[id].start;
@@ -58,7 +68,7 @@ static u32 halves(u32 id) {
 
 static s32 sounding(u32 id) {
     u32 v;
-    for (v = 0; v < VOICES; v++) {
+    for (v = 0; v < VOICES && !yield; v++) {
         if (key_now >> v & 1 && voice_sample[v] == id) {
             return 1;
         }
@@ -66,7 +76,24 @@ static s32 sounding(u32 id) {
     return 0;
 }
 
+/* in 32s, and so all the addresses: the store queues that copy it write no other way */
+static u32 size_of(u32 id) {
+    return ((length_of(id) >> halves(id)) + 4 + 31) & ~31;
+}
+
+static void put_both(u32 v, u32 reg, u32 value);
+static u16 sent[VOICES * 2][32];
+
 static void drop(u32 n) {
+    u32 v;
+    for (v = 0; v < VOICES; v++) {
+        if (key_now >> v & 1 && voice_sample[v] == by_place[n]) {
+            put_both(v, 0, sent[v * 2][0] & ~0x4000);
+            sb_write(0, 0, sent[0][0] | 0x8000);
+            key_now &= ~(1 << v);
+            cut |= 1 << v;
+        }
+    }
     place[by_place[n]].size = 0;
     for (placed--; n < placed; n++) {
         by_place[n] = by_place[n + 1];
@@ -74,27 +101,62 @@ static void drop(u32 n) {
 }
 
 /* room for a sample; the ones unused for longest give theirs. 0: everything there is sounding, or used since keep */
-static u32 room(u32 id, u32 size, u32 keep) {
+static s32 copying(u32 id);
+
+static void insert(u32 n, u32 id, u32 at, u32 size) {
+    u32 i;
+    for (i = placed++; i > n; i--) {
+        by_place[i] = by_place[i - 1];
+    }
+    by_place[n] = id;
+    place[id].at = at;
+    place[id].size = size;
+}
+
+/* the same at its home: what is there gives way */
+static u32 room_home(u32 id, u32 size, u32 keep) {
+    u32 n, at = home[id];
+#define THERE(p) ((p)->at < at + size && (p)->at + (p)->size > at)
+    for (n = 0; n < placed; n++) {
+        const PLACE* p = &place[by_place[n]];
+        if (THERE(p) && (sounding(by_place[n]) || copying(by_place[n]) 
+                         || (p->used >= keep && (home[by_place[n]] == 0 ? !yield : p->at == home[by_place[n]])))) {     /* not one that has to move */
+            return 0;
+        }
+    }
+    for (n = 0; n < placed && place[by_place[n]].at < at + size;) {
+        if (THERE(&place[by_place[n]])) {
+            drop(n);
+            sound_stats.evictions++;
+        } else {
+            n++;
+        }
+    }
+    insert(n, id, at, size);
+    return at;
+}
+
+static u32 room(u32 id, u32 size, u32 keep, u32 low, u32 high) {
     for (;;) {
-        u32 n, at = RAM_FIRST, best = NONE;
+        u32 n, at = low, best = NONE, gap = 0, gap_n = 0;
         for (n = 0; n <= placed; n++) {
-            u32 end = n < placed ? place[by_place[n]].at : SOUND_RAM;
-            if (end - at >= size) {
-                u32 i;
-                for (i = placed++; i > n; i--) {
-                    by_place[i] = by_place[i - 1];
-                }
-                by_place[n] = id;
-                place[id].at = at;
-                place[id].size = size;
-                return at;
+            u32 next = n < placed ? place[by_place[n]].at : high, end = next < high ? next : high;
+            if (end >= at + size) {
+                gap = end - size;       /* the last there is: the homes of fighters begin at the other end */
+                gap_n = n;
             }
-            if (n < placed) {
-                at = end + place[by_place[n]].size;
+            if (n < placed && next + place[by_place[n]].size > at) {
+                at = next + place[by_place[n]].size;
             }
         }
+        if (gap) {
+            insert(gap_n, id, gap, size);
+            return gap;
+        }
         for (n = 0; n < placed; n++) {
-            if ((best == NONE || place[by_place[n]].used < place[by_place[best]].used) && !sounding(by_place[n])) {
+            const PLACE* p = &place[by_place[n]];
+            if (p->at < high && p->at + p->size > low && (best == NONE || p->used < place[by_place[best]].used) && !sounding(by_place[n])
+                && !copying(by_place[n])) {
                 best = n;
             }
         }
@@ -114,15 +176,82 @@ static u32 page_have = NONE, page_coming;
 /* the sample being copied, how far, and the part of it not sent yet */
 static u32 filling = NONE, fill_done, part_fill;
 static u8 part[2048] ALIGN(32);
+static s32 fill_store;          /* it goes to the store and not to sound RAM */
 
 static s32 present(u32 id) {
-    return place[id].size != 0 && id != filling;
+    return place[id].size != 0 && (id != filling || fill_store);
+}
+
+/* ---- the store
+ *
+ * What the largest pairs of fighters need, with the music of their rounds, does not fit in sound RAM. Some of their voices
+ * then stay in main RAM, as they are, and the end of sound RAM is for those that sound: the first 4 KB are copied before
+ * the note starts and the rest a piece each tick, much faster than the chip plays it. */
+#define ROTATE 0x10000
+#define PIECE 4096
+#define COPIES 8
+static u8* store;              /* lent by the graphics (video_lend) while a match needs it */
+static u16 store_at[SAMPLES];   /* in 32s */
+static u8 chosen[SAMPLES], stored[SAMPLES];
+static struct { u16 id; u32 done; } copies[COPIES];     /* done 0: free */
+
+static s32 copying(u32 id) {
+    u32 i;
+    for (i = 0; i < COPIES && !(copies[i].done && copies[i].id == id); i++) {
+    }
+    return i < COPIES;
+}
+
+static u32 copy_us, copy_bytes;        /* since the last tick */
+
+static void copy_piece(u32 i) {
+    u32 id = copies[i].id, done = copies[i].done == 1 ? 0 : copies[i].done, n = place[id].size - done;
+    u32 from = sb_time();
+    n = n > PIECE ? PIECE : n;
+    sb_load(place[id].at + done, store + store_at[id] * 32 + done, n);
+    copy_us += sb_time() - from;
+    copy_bytes += n;
+    done += n;
+    copies[i].done = done < place[id].size ? done : 0;
+}
+
+/* have a sample of the store in sound RAM, or on its way there. 0: it is not in the store, or all the room is sounding */
+static s32 bring(u32 id) {
+    u32 i;
+    if (present(id)) {
+        return 1;
+    }
+    for (i = 0; i < COPIES && copies[i].done; i++) {
+    }
+    if (!stored[id] || i == COPIES || room(id, size_of(id), ~0u, limit, sound_ram_end) == 0) {
+        return 0;
+    }
+    place[id].used = tick;
+    copies[i].id = id;
+    copies[i].done = 1;
+    copy_piece(i);
+    sound_stats.brought++;
+    return 1;
+}
+
+/* It is where it has to be before a match. One left in the part that is now for the store's goes out, unless it sounds. */
+static s32 ready(u32 id) {
+    if (chosen[id]) {
+        return stored[id];
+    }
+    if (present(id) && (home[id] ? place[id].at != home[id] : place[id].at + place[id].size > limit) && !sounding(id)) {
+        u32 n;
+        for (n = 0; by_place[n] != id; n++) {
+        }
+        drop(n);
+    }
+    return present(id);
 }
 
 /* Copy as much as the page in memory allows. Returns the page it needs next, or NONE when the sample is complete. */
 static u32 fill(void) {
     const SNDSAMPLE* s = &snd_sample_rom_tbl[filling];
-    u32 half = halves(filling), count = length_of(filling) >> half, size = place[filling].size, i = fill_done, n = part_fill;
+    u32 half = halves(filling), count = length_of(filling) >> half, size = size_of(filling), i = fill_done, n = part_fill;
     s32 loops = s->loop < s->end;
     for (; i < size; i++) {
         if (i < count || loops) {
@@ -140,23 +269,48 @@ static u32 fill(void) {
             part[n++] = 0;
         }
         if (n == sizeof(part) || i + 1 == size) {
-            sb_load(place[filling].at + i + 1 - n, part, n);
+            if (fill_store) {
+                memcpy(store + store_at[filling] * 32 + i + 1 - n, part, n);
+            } else {
+                sb_load(place[filling].at + i + 1 - n, part, n);
+            }
             n = 0;
         }
     }
     sound_stats.loads++;
     sound_stats.bytes += size;
+    stored[filling] |= fill_store;
     filling = NONE;
     return NONE;
 }
 
+static u32 middle_low = RAM_FIRST, middle_high = SOUND_RAM;     /* no homes there */
+
+static u32 place_for(u32 id, u32 keep) {
+    u32 size = size_of(id), at = 0;
+    if (home[id]) {
+        at = room_home(id, size, keep);
+        return at || keep != ~0u ? at : room(id, size, keep, RAM_FIRST, limit);
+    }
+    if (middle_high > middle_low + size) {
+        at = room(id, size, keep < tick ? keep : tick, middle_low, middle_high);
+    }
+    return at ? at : room(id, size, keep, RAM_FIRST, limit);
+}
+
 static s32 fill_begin(u32 id, u32 keep) {
-    /* in 32s, and so all the addresses: the store queues that copy it write no other way */
-    u32 size = ((length_of(id) >> halves(id)) + 4 + 31) & ~31;
-    if (room(id, size, keep) == 0) {
+    if (chosen[id]) {
+        if (stored[id]) {
+            return 0;
+        }
+    } else if (place_for(id, keep) == 0) {
         return 0;
     }
+    fill_store = chosen[id];
     filling = id;
+#ifdef TRACE
+    plat_trace(home[id] ? 'H' : chosen[id] ? 'S' : 'F', id);
+#endif
     fill_done = part_fill = 0;
     return 1;
 }
@@ -173,7 +327,7 @@ static void fill_finish(void) {
 
 static void load(u32 id) {
     fill_finish();          /* one left half way by sound_ahead, perhaps this one */
-    if (present(id)) {
+    if (ready(id)) {
         return;
     }
     if (!fill_begin(id, ~0u)) {
@@ -203,7 +357,7 @@ static void missing_add(u32 id) {
 }
 
 static u32 next_missing(void) {
-    while (missing_n && present(missing[0])) {
+    while (missing_n && (present(missing[0]) || bring(missing[0]))) {
         u32 i;
         for (missing_n--, i = 0; i < missing_n; i++) {
             missing[i] = missing[i + 1];
@@ -212,14 +366,18 @@ static u32 next_missing(void) {
     return missing_n ? missing[0] : NONE;
 }
 
+static u32 refused[SAMPLES], pass;      /* no room for it now */
+
 /* what is missing of n ranges of the sets' list; the rest is marked as used, so that loading one does not throw it out */
 static u32 (*ahead)[2], ahead_n;
 static u32 next_ahead(void) {
     u32 id = NONE, k, i;
     for (k = 0; k < ahead_n; k++) {
         for (i = ahead[k][0]; i < ahead[k][1]; i++) {
-            place[sound_sets.list[i]].used = tick;
-            if (id == NONE && !present(sound_sets.list[i])) {
+            if (!chosen[sound_sets.list[i]]) {
+                place[sound_sets.list[i]].used = tick;
+            }
+            if (!ready(sound_sets.list[i]) && id == NONE && refused[sound_sets.list[i]] != pass) {
                 id = sound_sets.list[i];
             }
         }
@@ -229,11 +387,16 @@ static u32 next_ahead(void) {
 
 static s32 ahead_job(u32 (*next)(void), u32 keep, JOB* job) {
     u32 page;
+    pass++;
     for (;;) {
         if (filling == NONE) {
             u32 id = next();
-            if (id == NONE || !fill_begin(id, keep)) {
+            if (id == NONE || (next != next_ahead && !fill_begin(id, keep))) {
                 return 0;
+            }
+            if (filling == NONE && !fill_begin(id, keep)) {
+                refused[id] = pass;
+                continue;
             }
         }
         page = fill();
@@ -290,14 +453,136 @@ static void want(u32 first, u32 end) {
     u32 i;
     tick++;
     for (i = first; i < end; i++) {
-        place[sound_sets.list[i]].used = tick;
+        if (!chosen[sound_sets.list[i]]) {
+            place[sound_sets.list[i]].used = tick;
+        }
     }
     for (i = first; i < end; i++) {
-        if (!present(sound_sets.list[i])) {
+        if (!ready(sound_sets.list[i])) {
             sound_waited = 1;
             load(sound_sets.list[i]);
         }
     }
+}
+
+static void mark(u8* set, u32 first, u32 end, u32 value) {
+    for (; first < end; first++) {
+        set[sound_sets.list[first]] = value;
+    }
+}
+
+static u32 home_common(void) {
+    u32 i, low = RAM_FIRST;
+    for (i = sound_sets.common; i < sound_sets.end; i++) {
+        home[sound_sets.list[i]] = low;
+        low += size_of(sound_sets.list[i]);
+    }
+    middle_low = low;
+    middle_high = limit;
+    return low;
+}
+
+/* The next match is known: work out whether everything fits, and if not which voices go to the store: from the largest of
+   up to 16 KB down, as many as are too much, plus the room that they need to sound. */
+void sound_match(const u8* groups, u32 count, const u16* codes, const u16* fight) {
+    static u8 set[SAMPLES], pick[SAMPLES];
+    static u32 had = ~0u;
+    u32 i, id, total = 0, sum = 0, most = 0, now = 0;
+    for (i = 0; i < count; i++) {
+        now = now * 32 + groups[i] + 1;
+    }
+    for (i = 0; codes[i]; i++) {
+        now = now * 67 + codes[i];
+    }
+    if (now == had) {
+        return;
+    }
+    had = now;
+    memset(set, 0, sizeof(set));
+    memset(pick, 0, sizeof(pick));
+    for (i = 0; i < count; i++) {
+        mark(set, sound_sets.group[groups[i]], (&sound_sets.group[groups[i]])[1], 1);
+    }
+    for (i = 0; fight[i]; i++) {        /* the announcer */
+        mark(set, sound_sets.code[fight[i]], (&sound_sets.code[fight[i]])[1], 1);
+    }
+    mark(set, sound_sets.common, sound_sets.end, 2);
+    for (i = 0; codes[i]; i++) {
+        mark(set, sound_sets.code[codes[i]], (&sound_sets.code[codes[i]])[1], 2);
+    }
+    for (id = 0; id < SAMPLES; id++) {
+        total += set[id] ? size_of(id) : 0;
+    }
+    if (total > sound_ram_end - RAM_FIRST) {
+        most = total - (sound_ram_end - RAM_FIRST) + ROTATE;
+        while (sum < most) {
+            u32 best = NONE;
+            for (id = 0; id < SAMPLES; id++) {
+                if (set[id] == 1 && !pick[id] && size_of(id) <= 0x4000 && sum + size_of(id) <= SOUND_STORE
+                    && (best == NONE || size_of(id) > size_of(best))) {
+                    best = id;
+                }
+            }
+            if (best == NONE) {
+                break;
+            }
+            pick[best] = 1;
+            sum += size_of(best);
+        }
+    }
+    if (memcmp(pick, chosen, sizeof(pick))) {
+        fill_finish();
+        for (i = 0; i < COPIES; i++) {
+            while (copies[i].done) {
+                copy_piece(i);
+            }
+        }
+        store = video_lend((sum + GFX_PAGE - 1) / GFX_PAGE);
+        for (id = 0, i = 0; id < SAMPLES; id++) {
+            chosen[id] = pick[id];
+            stored[id] = 0;
+            store_at[id] = i / 32;
+            i += pick[id] ? size_of(id) : 0;
+        }
+    }
+    limit = most ? sound_ram_end - ROTATE : sound_ram_end;
+#ifdef TRACE
+    fprintf(stderr, "MATCH %u count %u groups %u %u codes %u %u %u total %u most %u sum %u\n", hw_frame, count, groups[0], groups[1], codes[0], codes[1], codes[2], total, most, sum);
+#endif
+    /* A place for each, without holes between: what every match uses first, always the same; the fighters; the music from
+       the other end. */
+    memset(home, 0, sizeof(home));
+    {
+        u32 low = home_common(), high = limit, k;
+        for (i = 0; fight[i]; i++) {
+        }
+        for (k = 0; k < i + count + 1; k++) {
+            const u32* g = k < i ? &sound_sets.code[fight[k]] : k < i + count ? &sound_sets.group[groups[k - i]] : 0;
+            u32 j = g ? g[0] : 0, end = g ? g[1] : SAMPLES;
+            for (; j < end; j++) {
+                id = g ? sound_sets.list[j] : j;
+                if (!set[id] || home[id] || chosen[id]) {
+                    continue;
+                }
+                if (low + size_of(id) > high) {
+#ifdef TRACE
+                    fprintf(stderr, "NOHOME %u %u\n", id, size_of(id));
+#endif
+                    continue;
+                }
+                if (g) {
+                    home[id] = low;
+                    low += size_of(id);
+                } else {
+                    high -= size_of(id);
+                    home[id] = high;
+                }
+            }
+        }
+        middle_low = low;
+        middle_high = high;
+    }
+    sound_stats.stored = sum;
 }
 
 static void want_match(void) {
@@ -333,7 +618,7 @@ void sound_code(u32 code) {
     tick++;
     for (i = sound_sets.code[code]; i < (&sound_sets.code[code])[1]; i++) {
         place[sound_sets.list[i]].used = tick;
-        if (!present(sound_sets.list[i])) {
+        if (!present(sound_sets.list[i]) && !bring(sound_sets.list[i])) {
             missing_add(sound_sets.list[i]);
 #ifdef TRACE
             plat_trace('M', code);
@@ -343,8 +628,6 @@ void sound_code(u32 code) {
 }
 
 /* ---- the voices */
-
-static u16 sent[VOICES * 2][32];
 
 static void put(u32 channel, u32 reg, u32 value) {
     if (sent[channel][reg / 4] != value) {
@@ -450,6 +733,11 @@ void sound_tick(void) {
     const SNDREGS* r = (const SNDREGS*)SOUND_REG;
     u32 key = *(u16*)SOUND_KEY_ON, start, stop, v, i;
     tick++;
+    for (i = 0; i < COPIES; i++) {
+        if (copies[i].done > 1) {
+            copy_piece(i);
+        }
+    }
     for (v = 0; v < VOICES; v++) {
         if (tick >= hold_until[v]) {
             held &= ~(1 << v);
@@ -463,7 +751,15 @@ void sound_tick(void) {
             }
         }
     }
-    start = (key & (~key_now | hw_key_off | held)) | waiting;
+    if (copy_us > sound_stats.copy_us) {
+        sound_stats.copy_us = copy_us;
+    }
+    if (copy_bytes > sound_stats.copy_bytes) {
+        sound_stats.copy_bytes = copy_bytes;
+    }
+    copy_us = copy_bytes = 0;
+    cut &= key & ~hw_key_off;
+    start = (key & ((~key_now & ~cut) | hw_key_off | held)) | waiting;
     held &= ~start;
     stop = (key_now & ~key & ~held) | start;
     hw_key_off = 0;
@@ -493,7 +789,7 @@ void sound_tick(void) {
                 continue;
             }
             place[id].used = tick;
-            if (!present(id)) {
+            if (!present(id) && !bring(id)) {
                 if (!(waiting >> v & 1)) {
                     waiting |= 1 << v;
                     wait_since[v] = tick;
@@ -571,6 +867,10 @@ void sound_tick(void) {
     }
 }
 
+void sound_yield(s32 on) {
+    yield = on;
+}
+
 void sound_hush(void) {
     u32 c;
     for (c = 0; c < VOICES * 2; c++) {
@@ -593,6 +893,7 @@ void sound_start(void) {
         voice_sample[i] = NONE;
     }
     pair_now[0] = pair_now[1] = NONE;
+    home_common();
     for (c = 0; c < VOICES * 2; c++) {
         for (i = 0; i < 32; i++) {
             sent[c][i] = 0xFFFF;

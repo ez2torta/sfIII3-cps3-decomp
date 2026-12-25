@@ -31,9 +31,11 @@ static u32 page_tick = 1;
 static u16 spare_page[GFX_SPARE];
 static u32 spare_used[GFX_SPARE];
 
+static s32 frames = GFX_FRAMES; /* without those lent */
+
 static s32 frame_oldest(void) {
     s32 i, f = 0;
-    for (i = 1; i < GFX_FRAMES; i++) {
+    for (i = 1; i < frames; i++) {
         if (frame_used[i] < frame_used[f]) {
             f = i;
         }
@@ -59,6 +61,20 @@ static s32 frame_take(u32 page) {
     page_frame[page] = f;
     frame_used[f] = ++page_tick;
     return f;
+}
+
+u8* video_lend(u32 pages) {
+    s32 f;
+    load_wait();
+    frames = GFX_FRAMES - pages;
+    for (f = frames; f < GFX_FRAMES; f++) {
+        if (frame_page[f] != NONE) {
+            page_frame[frame_page[f]] = NONE;
+            frame_page[f] = NONE;
+        }
+        frame_used[f] = 0;
+    }
+    return pages ? frame_mem[frames] : 0;
 }
 
 static s32 spare_find(u32 page) {

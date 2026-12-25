@@ -156,6 +156,27 @@ static void plan_game(void) {
     }
 }
 
+/* the fighters and the music of the match that is coming, if there is one */
+static void plan_sound(void) {
+    u8 groups[PLAN];
+    u16 codes[16];
+    u32 i, k, n = 0, c = 0;
+    for (i = 0; i < PLAN && plan[i]; i++) {
+        u32 what = plan[i] - 1;
+        if (what >= FIGHTER) {
+            groups[n++] = what - FIGHTER;
+        } else if (what >= SCENE_STAGE && what <= SCENE_STAGE + 20) {
+            for (k = 0; scenes[what].codes[k] && c < 15; k++) {
+                codes[c++] = scenes[what].codes[k];
+            }
+        }
+    }
+    codes[c] = 0;
+    if (n && c) {
+        sound_match(groups, n, codes, scenes[SCENE_FIGHT].codes);
+    }
+}
+
 static void plan_make(void) {
     u32 i, changed = 0;
     planned = 0;
@@ -174,6 +195,7 @@ static void plan_make(void) {
     if (changed) {
         budget = 250;
         rest = 0;
+        plan_sound();
     }
 }
 
@@ -249,6 +271,7 @@ s32 load_gate(void) {
     for (i = needs; i < PLAN; i++) {
         plan[i] = 0;                    /* the next plan_make puts them back */
     }
+    sound_yield(needs == PLAN);         /* a whole scene; into a menu, what sounds goes on */
     for (i = 0; i < 250 && (sound_missing(&job) || plan_job()); i++) {
         if (i == 0) {
             sound_hush();
@@ -258,6 +281,10 @@ s32 load_gate(void) {
         plat_loading(i);
         load_wait();
         waited = 1;
+    }
+    sound_yield(0);
+    if (needs == PLAN) {
+        budget = 0;     /* What did not fit now would throw out what the scene is using. */
     }
     return waited;
 }

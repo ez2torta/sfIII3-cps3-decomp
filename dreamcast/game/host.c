@@ -485,6 +485,12 @@ int main(int argc, char** argv) {
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));
     }
+    if (getenv("PAIR")) {
+        sscanf(getenv("PAIR"), "%d,%d", &force_pair[0], &force_pair[1]);
+    }
+    if (getenv("SOUNDCUT")) {           /* KB less of sound RAM */
+        sound_ram_end -= atoi(getenv("SOUNDCUT")) * 1024;
+    }
     signal(SIGSEGV, on_signal);
     signal(SIGFPE, on_signal);
     signal(SIGALRM, on_signal);
