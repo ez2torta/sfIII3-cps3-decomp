@@ -1,35 +1,197 @@
 /*
  * LOAD.C  reading the disc ahead of time
  *
- * The game asks for its fighters all at once, when the match begins. They are known 2 seconds or more before, so their
- * data is read in the background meanwhile, piece by piece. What has not arrived when it is needed is read there and
- * then, so this changes only how long the game waits.
+ * The arcade has its whole ROM at hand and asks for things when it shows them. Here what comes next is guessed from the
+ * phase of the game, and read in the background meanwhile, piece by piece: the fighters while the screen presents them,
+ * the backgrounds, menus, bonus stages, endings and their sounds during the scene before. What has not arrived when it
+ * is needed is read there and then, so this changes only how long the game waits. Only sound effects do not wait: one
+ * that is missing goes to the front of the queue, and is heard when it arrives (sound.c).
  */
 
 #include "structs.h"
 #include "work.h"
+#include "romdata.h"
+#include "fighter.h"
 #include "hw.h"
 #include "load.h"
+#include "sound.h"
 
-#define NOBODY 0xFF
-static u8 wanted[2] = { NOBODY, NOBODY };       /* pattern group of each side */
-static u8 seen[2];
+enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
+       SCENES = SCENE_ENDING + 21 };
+typedef struct {
+    const u16* pages;
+    const u16* codes;
+} SCENE;
+#include "scenes.h"
+
+/* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
+#define FIGHTER 0x80
+#define PLAN 8
+static u8 plan[PLAN], plan_new[PLAN];
+static u32 planned;
 static JOB job;
 static s32 busy;
-static s32 budget;      /* readings left: a pair too large for the memory would go round for ever */
+static s32 budget;      /* readings left: a plan too large for the memory would go round for ever */
+static u32 rest;        /* everything was there: do not look again until this frame */
 
-/* My_char counts Shin Gouki apart; his patterns are Gouki's */
-static u32 group_of(u32 fighter) {
-    return fighter > 14 ? fighter - 1 : fighter;
+static void add(u32 what) {
+    if (planned < PLAN) {
+        plan_new[planned++] = what + 1;
+    }
 }
 
-void load_forget(u32 group) {
-    s32 i;
-    for (i = 0; i < 2; i++) {
-        if (wanted[i] == group) {
-            wanted[i] = NOBODY;
+/* My_char counts Shin Gouki apart; his patterns are Gouki's. 0 is Gill, and also nobody yet */
+static void add_fighter(u32 fighter) {
+    if (fighter != 0 && fighter <= 20) {
+        add(FIGHTER + (fighter > 14 ? fighter - 1 : fighter));
+    }
+}
+
+static void add_stage(s32 stage) {
+    if (stage >= 0 && stage <= 20) {
+        add(SCENE_STAGE + stage);
+    }
+}
+
+static void add_bonus(u32 type) {
+    if (type == BONUS_CAR) {
+        add(SCENE_CAR);
+    } else if (type == BONUS_PARRY) {
+        add(SCENE_SEAN);
+        add_fighter(PL_SEAN);
+    }
+}
+
+/* Check_Bonus_Type, before its time */
+static u32 bonus_next(void) {
+    s32 won = VS_Index[WINNER], n = won >= 6;
+    return Play_Type == PLAY_VS_CPU && won >= 3 && !(Completion_Bonus[WINNER][n] & 0x80) ? (n ? BONUS_PARRY : BONUS_CAR) : 0;
+}
+
+static void plan_demo(void) {
+    switch (G_No1) {
+    case G1_DEMO_INIT:
+    case G1_DEMO_LOGO:
+        add(SCENE_OPENING);
+        add(SCENE_TITLE);
+        break;
+    case G1_DEMO_TITLE:
+        add(SCENE_TITLE);
+        add(SCENE_MENUS);
+        break;
+    case G1_DEMO_RANKING:
+        add_fighter(Demo_PL_Play_Data[Demo_PL_Index & 3][0]);
+        add_fighter(Demo_PL_Play_Data[Demo_PL_Index & 3][1]);
+        add(SCENE_FIGHT);
+        add_stage(Demo_Stage_Play_Data[Demo_Stage_Index & 3][0]);
+        add_stage(Demo_Stage_Play_Data[Demo_Stage_Index & 3][1]);
+        add(SCENE_MENUS);
+        break;
+    case G1_DEMO_PLAY:
+    case G1_DEMO_PLAY2:
+        if (D_No0 == 1 && D_No1 <= 1) {     /* Demo01 begins with the select screen */
+            add(SCENE_MENUS);
+        }
+        add_fighter(My_char[0]);
+        add_fighter(My_char[1]);
+        add(SCENE_FIGHT);
+        add_stage(bg_w.stage);
+        break;
+    case G1_DEMO_RANKING2:
+        add(SCENE_MENUS);
+        add(SCENE_OPENING);
+        break;
+    default:
+        break;
+    }
+}
+
+static void plan_game(void) {
+    switch (G_No1) {
+    case G1_FIGHT:
+        if (PL_Wins[0] <= Battle_Round[Play_Type & 1] && PL_Wins[1] <= Battle_Round[Play_Type & 1]) {
+            /* the fighters first, or what comes next would take the place of what they have not used for a while */
+            add_fighter(My_char[0]);
+            add_fighter(My_char[1]);
+            add(SCENE_FIGHT);
+            add_stage(bg_w.stage);
+            break;
+        }
+        if (Play_Type == PLAY_VS_CPU && VS_Index[WINNER] > 9) {     /* the match is over; Check_Ending_Sub */
+            if (My_char[WINNER] <= 20) {
+                add(SCENE_ENDING + My_char[WINNER]);
+            }
+            break;
+        }
+        /* fall through */
+    case G1_WINNER:
+        add(SCENE_MENUS);
+        add_bonus(bonus_next());
+        break;
+    case G1_SELECT:
+    case G1_NEXT_CPU:
+        add(SCENE_MENUS);
+        if (G_No1 == G1_NEXT_CPU && Bonus_Type) {
+            add_bonus(Bonus_Type);
+            break;
+        }
+        add(SCENE_FIGHT);
+        add_fighter(My_char[0]);
+        add_fighter(My_char[1]);
+        add_stage(bg_w.stage);
+        break;
+    case G1_ENDING:
+        if (End_PL <= 20) {
+            add(SCENE_ENDING + End_PL);
+        }
+        break;
+    case G1_BONUS:
+        add_fighter(My_char[0]);
+        add_fighter(My_char[1]);
+        add(Bonus_Type == BONUS_PARRY ? SCENE_SEAN : SCENE_CAR);
+        break;
+    default:
+        add(SCENE_MENUS);
+        break;
+    }
+}
+
+static void plan_make(void) {
+    u32 i, changed = 0;
+    planned = 0;
+    if (G_No0 == G0_GAME) {
+        plan_game();
+    } else {
+        plan_demo();
+    }
+    while (planned < PLAN) {
+        plan_new[planned++] = 0;
+    }
+    for (i = 0; i < PLAN; i++) {
+        changed |= plan[i] != plan_new[i];
+        plan[i] = plan_new[i];
+    }
+    if (changed) {
+        budget = 250;
+        rest = 0;
+    }
+}
+
+static s32 plan_job(void) {
+    u32 i, n;
+    video_pass();
+    for (i = 0; i < PLAN && plan[i]; i++) {
+        n = plan[i] - 1;
+        if (n >= FIGHTER) {
+            n -= FIGHTER;
+            if (cg_ahead(n, &job) || video_ahead(n, &job) || sound_ahead(n, &job)) {
+                return 1;
+            }
+        } else if (video_pages_ahead(scenes[n].pages, &job) || sound_codes_ahead(scenes[n].codes, &job)) {
+            return 1;
         }
     }
+    return 0;
 }
 
 void load_wait(void) {
@@ -40,36 +202,89 @@ void load_wait(void) {
     }
 }
 
+/* A scene does not begin until what it shows and plays is there: better a short wait before it than hitches and late
+ * sounds in it. How many of the plan's first things that is: the rest are for the scene after. */
+static u32 gate_needs(void) {
+    if (G_No0 == G0_GAME) {
+        switch (G_No1) {
+        case G1_FIGHT:
+        case G1_BONUS:
+        case G1_ENDING:
+            return PLAN;
+        case G1_SELECT:
+            return 1;
+        case G1_NEXT_CPU:
+            return Bonus_Type ? 2 : 1;
+        default:
+            return 0;
+        }
+    }
+    switch (G_No1) {
+    case G1_DEMO_LOGO:
+    case G1_DEMO_RANKING2:
+        return 1;
+    case G1_DEMO_RANKING:
+        return PLAN;
+    case G1_DEMO_PLAY:
+    case G1_DEMO_PLAY2:
+        return D_No0 == 1 && D_No1 <= 1 ? 1 : PLAN;
+    default:
+        return 0;
+    }
+}
+
+s32 load_gate(void) {
+    static u32 was;
+    u32 now = G_No0 << 16 | G_No1 << 8 | (G_No0 != G0_GAME && D_No0 == 1 && D_No1 <= 1), needs, i, waited = 0;
+    if (now == was) {
+        return 0;
+    }
+    was = now;
+    needs = gate_needs();
+    if (needs == 0) {
+        return 0;
+    }
+    load_wait();
+    plan_make();
+    for (i = needs; i < PLAN; i++) {
+        plan[i] = 0;                    /* the next plan_make puts them back */
+    }
+    for (i = 0; i < 250 && (sound_missing(&job) || plan_job()); i++) {
+        if (i == 0) {
+            sound_hush();
+        }
+        busy = 1;
+        lb_start(&job);
+        plat_loading(i);
+        load_wait();
+        waited = 1;
+    }
+    return waited;
+}
+
 void load_poll(void) {
-    s32 i, any = 0;
-    for (i = 0; i < 2; i++) {
-        if (My_char[i] != seen[i]) {
-            seen[i] = My_char[i];
-            any |= My_char[i] != 0 && My_char[i] <= 20;         /* 0 is Gill, and also nobody yet */
-        }
-    }
-    if (any) {
-        budget = 150;
-        /* both: a fighter that stays may have lost part of their data to a menu */
-        for (i = 0; i < 2; i++) {
-            wanted[i] = My_char[i] != 0 && My_char[i] <= 20 ? group_of(My_char[i]) : NOBODY;
-        }
-    }
+    static u32 frame = ~0u;
     if (busy) {
         if (!lb_done()) {
             return;
         }
         load_wait();
     }
-    for (i = 0; i < 2 && budget > 0; i++) {
-        if (wanted[i] == NOBODY) {
-            continue;
-        }
-        if (cg_ahead(wanted[i], &job) || video_ahead(wanted[i], &job) || sound_ahead(wanted[i], &job)) {
-            busy = 1;
+    if (frame != hw_frame) {
+        frame = hw_frame;
+        plan_make();
+    }
+    if (sound_missing(&job)) {
+        busy = 1;
+    } else if (budget > 0 && hw_frame >= rest) {
+        busy = plan_job();
+        if (busy) {
             budget--;
-            lb_start(&job);
-            return;
+        } else {
+            rest = hw_frame + 30;
         }
+    }
+    if (busy) {
+        lb_start(&job);
     }
 }

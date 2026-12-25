@@ -542,16 +542,35 @@ s32 cg_ahead(u32 group, JOB* job) {
     return 1;
 }
 
-static void cg_load_group(s32 group) {
-    u32 page;
+static void cg_load(u32 page) {
+    s32 f = cg_find_frame();
+    plat_cg_read(page * CG_PAGE, cg_frame[f], CG_PAGE);
+    cg_put(page, f);
+}
+
+/* is it one of those about to fight? Some stages show a pattern or two of somebody else's */
+static s32 fighting(u32 group) {
+    s32 i;
+    for (i = 0; i < 2; i++) {
+        if ((My_char[i] > 14 ? My_char[i] - 1 : My_char[i]) == group) {
+            return !(G_No0 == G0_GAME && G_No1 == G1_FIGHT && G_No2 == G2_FIGHT);
+        }
+    }
+    return G_No0 == G0_GAME && G_No1 == G1_BONUS && group == 12;     /* Sean and his basketballs */
+}
+
+/* a pattern is missing: read its page, and at the start of a fight everything of its fighter */
+static void cg_miss(u32 group, u32 page) {
     load_wait();
-    plat_fighter(group);
-    load_forget(group);
-    for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1]; page++) {
-        if (cg_page_frame[page] == 0) {
-            s32 f = cg_find_frame();
-            plat_cg_read(page * CG_PAGE, cg_frame[f], CG_PAGE);
-            cg_put(page, f);
+    if (cg_page_frame[page] == 0) {
+        cg_load(page);
+    }
+    if (fighting(group)) {
+        plat_fighter(group);
+        for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1]; page++) {
+            if (cg_page_frame[page] == 0) {
+                cg_load(page);
+            }
         }
     }
 }
@@ -569,7 +588,7 @@ CharGfxEntry* cg_at(u32 id) {
     cg_group_used[id / CG_GROUP] = hw_frame + 1;
     page = cg_dir->page_of[id / 8];
     if (cg_page_frame[page] == 0) {
-        cg_load_group(id / CG_GROUP);
+        cg_miss(id / CG_GROUP, page);
     }
     return (CharGfxEntry*)cg_frame[cg_page_frame[page] - 1] + (id - cg_dir->page_first[page]);
 }

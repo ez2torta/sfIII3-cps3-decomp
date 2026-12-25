@@ -73,7 +73,7 @@ cdi: $(ELF) $(OUT)/gfx.bin
 # CHECK=n: the check line of host.c every n frames on the serial port. LOG=1: times and disc readings. SCRIPT=file: play an
 # input script. FORCE=fight,ending: force.c, with a script
 $(OBJ)/plat/dc.o: dc.c hw.h video.h sound.h load.h $(SCRIPT)
-	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
 	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
@@ -92,8 +92,8 @@ $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %
 $(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h
 	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
 
-$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h
-	$(CC) $(GAME_FLAGS) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h
+	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)
 	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -DSND_FILE='"$(notdir $(SND))"' -c -o $@ $<

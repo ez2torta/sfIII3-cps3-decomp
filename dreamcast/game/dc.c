@@ -7,6 +7,7 @@
  */
 
 #include <kos.h>
+#include <dc/minifont.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <string.h>
@@ -214,8 +215,33 @@ static void picture_init(void) {
     pvr_txr_load(scan, scan_mem, 128);
 }
 
+#ifdef DIAG
+/* DIAG=1: everything that goes to the disc's buffers, the video memory and the sound chip is read back and compared; the
+ * counts are shown over the picture. For machines that cannot be watched from here. */
+extern const u32 diag_sums[];
+__asm__("   .section .rodata\n   .balign 4\n_diag_sums:\n   .incbin \"" DIAG_SUMS "\"\n   .text\n");
+static struct { u32 disc, disc_bad, disc_twice, wave, wave_bad, reg, reg_bad, tile, tile_bad, pal, pal_bad, spare, spare_bad, first; } diag;
+static u32 spare_sum[GFX_SPARE];
+static u32 diag_sum(const volatile u32* p) {
+    u32 i, s = 0;
+    for (i = 0; i < GFX_PAGE / 4; i += 2) {
+        s += p[i] * 2 + p[i + 1];
+    }
+    return s;
+}
+static void diag_bad(u32* count) {
+    if (!diag.first) {
+        diag.first = hw_frame + 1;
+    }
+    ++*count;
+}
+#endif
+
 void vb_spare_put(u32 n, const u8* page) {
     pvr_txr_load(page, (pvr_ptr_t)((u32)spare_mem + n * GFX_PAGE), GFX_PAGE);
+#ifdef DIAG
+    spare_sum[n] = diag_sum((const u32*)page);
+#endif
 }
 
 void vb_spare_get(u32 n, u8* page) {
@@ -225,6 +251,10 @@ void vb_spare_get(u32 n, u8* page) {
     for (i = 0; i < GFX_PAGE / 4; i++) {
         *d++ = *s++;
     }
+#ifdef DIAG
+    diag.spare++;
+    if (diag_sum((const u32*)page) != spare_sum[n]) diag_bad(&diag.spare_bad);
+#endif
 }
 
 static inline u32 atlas_at(u32 a) {
@@ -232,7 +262,34 @@ static inline u32 atlas_at(u32 a) {
 }
 
 /* what a frame shows first is not what the frame before still draws: video.c gives new places to new tiles */
+/* Emulators keep converted copies of the textures, and Flycast makes them in another thread: what is written to one while
+ * it is being copied goes unnoticed, and the new tiles stay black. So each atlas written to is written to again, the
+ * same, late in the frame and in the next two, when nothing is being copied. */
+static u8 atlas_stale[ATLASES], chars_stale[512];
+
+static void touch(u32 at) {
+    volatile u32* p = (volatile u32*)at;
+    *p = *p;
+}
+
+static void textures_touch(void) {
+    u32 i;
+    for (i = 0; i < ATLASES; i++) {
+        if (atlas_stale[i]) {
+            atlas_stale[i]--;
+            touch(atlas_at(i));
+        }
+    }
+    for (i = 0; i < 512; i++) {
+        if (chars_stale[i]) {
+            chars_stale[i]--;
+            touch((u32)char_mem + i * 32);
+        }
+    }
+}
+
 void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
+    atlas_stale[a] = 3;
     const u8* t = twiddle;
     u32 bank = sub * 0x40404040u;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + VQ_BOOK + n * 256) & 0x7FFFFF)));
@@ -244,9 +301,19 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
         sq_flush(q);
     }
     sq_unlock();
+#ifdef DIAG
+    {
+        const volatile u32* v = (const volatile u32*)(atlas_at(a) + VQ_BOOK + n * 256);
+        for (t = twiddle, i = 0; i < 64 && v[i] == ((p[t[0]] | p[t[1]] << 8 | p[t[2]] << 16 | p[t[3]] << 24) | bank); i++, t += 4) {
+        }
+        diag.tile++;
+        if (i < 64) diag_bad(&diag.tile_bad);
+    }
+#endif
 }
 
 void vb_palette(u32 a, u32 sub, const u16* c, s32 shadow) {
+    atlas_stale[a] = 3;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + sub * 512) & 0x7FFFFF)));
     s32 line, i, n = 0;
     for (line = 0; line < 16; line++, q += 8) {
@@ -257,6 +324,17 @@ void vb_palette(u32 a, u32 sub, const u16* c, s32 shadow) {
         sq_flush(q);
     }
     sq_unlock();
+#ifdef DIAG
+    {
+        const volatile u32* p = (const volatile u32*)(atlas_at(a) + sub * 512);
+        for (n = 0; n < 64; n++) {
+            u32 v = n || shadow ? argb(c[n]) : 0;
+            if (p[n * 2] != (v << 16 | v)) break;
+        }
+        diag.pal++;
+        if (n < 64) diag_bad(&diag.pal_bad);
+    }
+#endif
 }
 
 void vb_begin(u32 zx, u32 zy, u16 back) {
@@ -350,6 +428,7 @@ void vb_char(u32 no, const u16* p) {
         out[i] = v;
     }
     pvr_txr_load(out, (pvr_ptr_t)((u32)char_mem + no * 32), 32);
+    chars_stale[no] = 3;
 }
 
 void vb_char_palette(u32 pal, const u16* c) {
@@ -389,9 +468,75 @@ static void frame_draw(void) {
     }
 }
 
+static s32 loading;             /* say so over the picture */
+
+static void loading_draw(void) {
+    static u16 pic[16 * 128] __attribute__((aligned(32)));
+    static pvr_ptr_t mem;
+    s32 i;
+    if (!mem) {
+        mem = pvr_mem_malloc(sizeof(pic));
+        if (!mem) {
+            return;
+        }
+        minifont_draw_str(pic + 4, 128, "NOW LOADING...");
+        for (i = 0; i < 16 * 128; i++) {
+            pic[i] = pic[i] ? 0xFFFF : 0x8000;
+        }
+        pvr_txr_load(pic, mem, sizeof(pic));
+    }
+    pvr_sprite_cxt_t cx;
+    pvr_sprite_hdr_t hdr, *out;
+    last_state = ~0u;
+    pvr_sprite_cxt_txr(&cx, PVR_LIST_PT_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 128, 16, mem, PVR_FILTER_NONE);
+    cx.gen.culling = PVR_CULLING_NONE;
+    pvr_sprite_compile(&hdr, &cx);
+    out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
+    *out = hdr;
+    pvr_dr_commit(out);
+    quad(940, lines_out * 0.88f, 940 + 256, lines_out * 0.88f + 16 * lines_out / 480, 260, 0, 0, 1, 1);
+}
+
+#ifdef DIAG
+static void diag_draw(void) {
+    static u16 pic[128 * 256] __attribute__((aligned(32)));
+    static pvr_ptr_t mem;
+    pvr_sprite_cxt_t cx;
+    pvr_sprite_hdr_t hdr, *out;
+    char s[4][40];
+    s32 i;
+    if (!mem && !(mem = pvr_mem_malloc(sizeof(pic)))) {
+        plat_fatal("video memory for DIAG");
+    }
+    if (hw_frame % 30 == 0) {
+        for (i = 0; i < 128 * 256; i++) pic[i] = diag.first ? 0x9000 : 0x0200;
+        snprintf(s[0], 32, "DISC %u BAD %u/%u", diag.disc, diag.disc_bad, diag.disc_twice);
+        snprintf(s[1], 32, "SND %u BAD %u REG %u BAD %u", diag.wave, diag.wave_bad, diag.reg / 1000, diag.reg_bad);
+        snprintf(s[2], 32, "TEX %u BAD %u PAL %u SP %u", diag.tile, diag.tile_bad, diag.pal_bad, diag.spare_bad);
+        snprintf(s[3], 32, "F%u 1ST %u LATE %u AGAIN %u LOST %u", hw_frame, diag.first, sound_stats.late, sound_stats.again, sound_stats.lost + video_stats.lost);
+        for (i = 0; i < 4; i++) minifont_draw_str(pic + i * 16 * 256, 256, s[i]);
+        pvr_txr_load(pic, mem, 64 * 256 * 2);
+    }
+    last_state = ~0u;
+    pvr_sprite_cxt_txr(&cx, PVR_LIST_PT_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 256, 128, mem, PVR_FILTER_NONE);
+    cx.gen.culling = PVR_CULLING_NONE;
+    pvr_sprite_compile(&hdr, &cx);
+    out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
+    *out = hdr;
+    pvr_dr_commit(out);
+    quad(100, lines_out * 0.62f, 100 + 256 * 3, lines_out * 0.62f + 64 * lines_out / 480 * 2, 250, 0, 0, 1, 0.5f);
+}
+#endif
+
 void vb_end(void) {
     u32 i, scan = scanlines && lines_out == 480 && size_now != SIZE_FULL;
     frame_draw();
+    if (loading) {
+        loading_draw();
+    }
+#ifdef DIAG
+    diag_draw();
+#endif
     pvr_dr_finish();
     pvr_list_finish();
     if (shadow_count || scan) {
@@ -413,6 +558,7 @@ void vb_end(void) {
 }
 
 /* the compressed graphics, from the disc */
+static file_t disc_file[2] = { FILEHND_INVALID, FILEHND_INVALID };
 static void disc_read(file_t* file, const char* name, u32 ofs, void* dst, u32 bytes) {
     s32 tries;
     for (tries = 0; tries < 5; tries++) {
@@ -420,6 +566,15 @@ static void disc_read(file_t* file, const char* name, u32 ofs, void* dst, u32 by
             *file = fs_open(name, O_RDONLY);
         }
         if (*file != FILEHND_INVALID && fs_seek(*file, ofs, SEEK_SET) == (off_t)ofs && fs_read(*file, dst, bytes) == (ssize_t)bytes) {
+#ifdef DIAG
+            if (file == &disc_file[FILE_GFX]) {
+                diag.disc += tries == 0;
+                if (diag_sum(dst) != diag_sums[ofs / GFX_PAGE]) {
+                    diag_bad(tries ? &diag.disc_twice : &diag.disc_bad);
+                    if (tries < 3) continue;
+                }
+            }
+#endif
             return;
         }
         if (*file != FILEHND_INVALID) {
@@ -431,7 +586,6 @@ static void disc_read(file_t* file, const char* name, u32 ofs, void* dst, u32 by
 }
 
 static u32 disc_us, disc_pages;
-static file_t disc_file[2] = { FILEHND_INVALID, FILEHND_INVALID };
 static const char* const disc_name[2] = { "/cd/GFX.BIN", "/cd/CGCHAR.BIN" };
 
 void vb_page_read(u32 page, u32 count, u8* const* dst) {
@@ -479,6 +633,15 @@ s32 lb_done(void) {
     return reading_done;
 }
 
+void plat_loading(u32 readings) {
+    if (readings == 6) {        /* a tenth of a second: shorter waits are not worth a word */
+        loading = 1;
+        while (!video_draw()) {
+        }
+        loading = 0;
+    }
+}
+
 void lb_wait(void) {
     uint64_t t = timer_us_gettime64();
     while (!reading_done) {
@@ -499,6 +662,16 @@ static u32 sound_us, sound_max;
 void sb_write(u32 channel, u32 reg, u32 value) {
     g2_fifo_wait();
     g2_write_32(0xA0700000 + channel * 0x80 + reg, value);
+#ifdef DIAG
+    g2_fifo_wait();
+    diag.reg++;
+    if ((g2_read_32(0xA0700000 + channel * 0x80 + reg) ^ value) & (reg ? 0xFFFF : 0x7FFF)) diag_bad(&diag.reg_bad);
+#endif
+}
+
+s32 sb_keyed(u32 channel) {
+    g2_fifo_wait();
+    return g2_read_32(0xA0700000 + channel * 0x80) >> 14 & 1;
 }
 
 void sb_settle(void) {
@@ -512,6 +685,14 @@ u32 sb_time(void) {
 
 void sb_load(u32 at, const u8* src, u32 bytes) {
     spu_memload_sq(at, (void*)src, bytes);
+#ifdef DIAG
+    u32 i;
+    g2_fifo_wait();
+    for (i = 0; i + 4 <= bytes && g2_read_32(0xA0800000 + at + i) == *(const u32*)(src + i); i += 4) {
+    }
+    diag.wave++;
+    if (i + 4 <= bytes) diag_bad(&diag.wave_bad);
+#endif
 }
 
 void hw_sound_code(u32 code) {
@@ -622,14 +803,50 @@ static void read_controls(u16* io) {
 
 /* ---- the frame */
 
+/* The game and its music go by the clock: a frame whose picture takes too long is made up for by not drawing the next.
+ * Only after a long stop, waiting for the disc, does it go on from where it was. */
+#define BEHIND 15
+static u32 last;
+static u32 skipped;
+
+static uint64_t vblank;         /* when the frame began */
+
+#define UNPACK_US 9000          /* since then: the drawing itself needs up to 5 ms */
+
+s32 plat_time_up(void) {
+    return timer_us_gettime64() - vblank > UNPACK_US;
+}
+
+#define TOUCH_US 11000          /* after the vertical blank, which starts the drawing of the frame before */
+
 void plat_vblank_wait(void) {
-    static u32 last;
+    s32 touched = 0;
     frame_us = timer_us_gettime64() - frame_start;
     while ((u32)pvr_get_vbl_count() == last) {  /* the time left goes to the disc; a late frame does not wait again */
+        if (!touched && timer_us_gettime64() - vblank > TOUCH_US) {
+            touched = 1;
+            textures_touch();
+        }
         load_poll();
-        thd_pass();
+        if (!video_idle()) {
+            thd_pass();
+        }
     }
-    last = pvr_get_vbl_count();
+    if (!touched) {
+        textures_touch();
+    }
+#ifdef LOG
+    if ((u32)pvr_get_vbl_count() - last > 2) {
+        printf("LATE frame %u: %u behind; game %u us, draw %u us, pages back %u, scanned %u, unpacked %u\n", hw_frame, (u32)pvr_get_vbl_count() - last,
+               frame_us, draw_us, video_stats.page_backs, video_stats.scanned, video_stats.unpacked);
+    }
+#endif
+    last++;
+    if (sound_waited || (u32)pvr_get_vbl_count() - last > BEHIND) {
+        sound_waited = 0;
+        last = pvr_get_vbl_count();
+    }
+    vblank = timer_us_gettime64();
 }
 
 void plat_frame(void) {
@@ -640,9 +857,10 @@ void plat_frame(void) {
         }
     }
 #ifdef FORCE
-    static const s32 forced[2] = { FORCE };
+    static const s32 forced[] = { FORCE, -1 };      /* the stage may follow */
     force_fight = forced[0];
     force_ending = forced[1];
+    force_stage = forced[2];
     force_frame();
 #endif
 #ifdef CHECK
@@ -657,13 +875,24 @@ void plat_frame(void) {
     pvr_get_stats(&st);
     gpu_us = st.rnd_last_time / 1000 > gpu_us ? st.rnd_last_time / 1000 : gpu_us;
     if (hw_frame % 60 == 0) {
-        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u; heap %u; GPU %u us\n", hw_frame, G_No0, G_No1, G_No2,
-               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena, gpu_us);
+        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; skipped %u; sound %u us, late %u, lost %u; heap %u; GPU %u us\n", hw_frame, G_No0, G_No1, G_No2,
+               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, skipped, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena, gpu_us);
         sound_max = gpu_us = 0;
         frame_sum = frame_max = draw_sum = draw_max = tiles_max = 0;
     }
 #endif
-    video_draw();
+    if (load_gate()) {
+        last = pvr_get_vbl_count();
+    }
+    if ((u32)pvr_get_vbl_count() != last) {
+        skipped++;
+        draw_start = timer_us_gettime64();
+        wait_us = 0;
+    } else if (!video_draw()) {
+        skipped++;
+        draw_start = timer_us_gettime64();
+        wait_us = 0;
+    }
     load_poll();
     draw_us = timer_us_gettime64() - draw_start - wait_us;
     draw_sum += draw_us;

@@ -10,8 +10,12 @@
 
 s32 force_fight = -1, force_ending;
 s32 force_hands_off;
+s32 force_stage = -1;          /* the matches are there */
 
 void force_frame(void) {
+    if (force_stage >= 0 && G_No0 == G0_GAME && (G_No1 == G1_SELECT || G_No1 == G1_NEXT_CPU)) {
+        bg_w.stage = force_stage;
+    }
     if (force_fight < 0) {
         return;
     }

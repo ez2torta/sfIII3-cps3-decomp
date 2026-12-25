@@ -28,12 +28,16 @@ void video_chr_dma(u32 ctrl, u32 dst, u32 src);
 void video_color_dma(u32 src, u32 dst, u32 count, u32 fade);
 void video_preload(u32 first, u32 count);       /* pages to have in memory before they are needed */
 void video_fighter(u32 group);                  /* a fighter's graphics, and those that every match uses */
-void video_draw(void);                          /* the frame, from hw.h's memories */
+s32 video_draw(void);                           /* the frame, from hw.h's memories; 0 if left for the next */
+s32 video_idle(void);                           /* a little work ahead (0.5 ms); 0 if there is none */
+s32 plat_time_up(void);                         /* the frame's time for unpacking is over */
 
 typedef struct {
     u32 page_loads, page_backs, unpacked, scanned, tiles, palettes, quads, atlas_evictions, lost;
 } VIDEO_STATS;
 extern VIDEO_STATS video_stats;                 /* of the last frame, plus the loads since the one before */
+
+void plat_trace(s32 kind, u32 n);                /* the test bench only, see host.c */
 
 /* ---- the back end */
 void vb_page_read(u32 page, u32 count, u8* const* dst);

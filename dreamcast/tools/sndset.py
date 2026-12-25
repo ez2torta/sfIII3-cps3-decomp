@@ -13,6 +13,8 @@ import cps3rom
 BANKS, SAMPLES, SEQ = 0x788000, 0x78C000, 0x78F000
 FIGHTERS = ["Gill", "Alex", "Ryu", "Yun", "Dudley", "Necro", "Hugo", "Ibuki", "Elena", "Oro", "Yang", "Ken", "Sean",
             "Urien", "Akuma", "Shin Akuma", "Chun-Li", "Makoto", "Q", "Twelve", "Remy"]
+VOICES = ["Ibuki", "Ken", "Chun-Li", "Makoto", "Sean", "Ryu", "Remy", "Oro", "Yun", "Yang", "Elena", "Akuma", "Urien", "Q",
+          "Necro", "Hugo", "Gill", "Dudley", "Alex", "Twelve"]
 # requests that never happen during a fight: scenes, bonus stages, endings, menus
 NOT_FIGHT = re.compile(r"\s*(scene|bonus|end_|op_|Sel_|Name_|Disp_Bonus|Loop_Demo|coin_in|Bonus_)")
 ARGS = {0xC0: 0, 0xC1: 2, 0xCA: 0, 0xCB: 0, 0xE4: 2, 0xE5: 2, 0xE8: 2}
@@ -113,6 +115,16 @@ def users(need):
             elif not NOT_FIGHT.match(who):
                 common |= s
                 shared.setdefault(name[:40], set()).update(s)
+    # The comments miss what the program asks for through tables: the blows, and some of each fighter's voices. By code:
+    # 256-319 is the blows, then 32 for each fighter, in this order; the same again 768 further on for player 2.
+    for c, s in need.items():
+        k = c - 768 if 1024 <= c < 1888 else c
+        if 256 <= k < 320:
+            common |= s
+        elif 352 <= k < 992:
+            name = VOICES[(k - 352) // 32]
+            for f in ("Akuma", "Shin Akuma") if name == "Akuma" else (name,):
+                voice[f] |= s
     return voice, common, unused, music, shared
 
 

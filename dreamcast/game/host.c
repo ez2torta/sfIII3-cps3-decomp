@@ -136,7 +136,27 @@ void __ubsan_handle_out_of_bounds(BOUNDS* at, u32 index) {
     }
 }
 
+/* PGLOG=1: which pages of graphics each scene uses, the codes of its sounds (C), and which are
+ * read while the game waits, for tools/pages.py */
+static s32 trace_on, trace_ahead;
+void plat_trace(s32 kind, u32 n) {
+    static u32 last[8192];
+    if (!trace_on || trace_ahead) {
+        return;
+    }
+    if (kind == 'U') {
+        u32 was = last[n];
+        last[n] = hw_frame + 1;
+        if (was && hw_frame + 1 - was < 30) {
+            return;
+        }
+    }
+    fprintf(stderr, "PG %c %u %u G%d.%d.%d stage %d.%d bonus %d end %d char %d %d\n", kind, hw_frame, n, G_No0, G_No1, G_No2, bg_w.stage, bg_w.area,
+            Bonus_Type, End_PL, My_char[0], My_char[1]);
+}
+
 void hw_sound_code(u32 code) {
+    plat_trace('C', code);
     if (sound) {
         sound_code(code);
     }
@@ -168,6 +188,7 @@ void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
     if (fread(dst, 1, bytes, f) != bytes) {
         plat_fatal("cgchar file too short");
     }
+    plat_trace('R', 2048 + ofs / 0x8000);
     if (getenv("CGLOG")) {
         fprintf(stderr, "CG frame %u page %u\n", hw_frame, ofs / 0x8000);
     }
@@ -188,7 +209,11 @@ s32 lb_done(void) {
 
 void lb_wait(void) {
     u32 i;
-    waited += hw_frame < ready_at;
+    if (hw_frame < ready_at) {
+        waited++;
+        plat_trace('R', reading.page);
+    }
+    trace_ahead = 1;
     for (i = 0; i < reading.count; i++) {
         if (reading.file == FILE_GFX) {
             vb_page_read(reading.page + i, 1, &reading.to[i]);
@@ -196,9 +221,36 @@ void lb_wait(void) {
             plat_cg_read((reading.page + i) * GFX_PAGE, reading.to[i], GFX_PAGE);
         }
     }
+    trace_ahead = 0;
+}
+
+static u32 gates, gate_readings;
+
+/* TIGHT=n: only n tiles are unpacked in a frame, as when the console is short of time */
+s32 plat_time_up(void) {
+    static u32 frame, count;
+    static s32 tight = -1;
+    if (tight < 0) {
+        tight = getenv("TIGHT") ? atoi(getenv("TIGHT")) : 0;
+    }
+    if (frame != hw_frame) {
+        frame = hw_frame;
+        count = 0;
+    }
+    return tight && ++count > tight;
 }
 
 void plat_vblank_wait(void) {
+}
+
+void plat_loading(u32 readings) {
+    if (readings == 0) {
+        gates++;
+    }
+    gate_readings++;
+    if (getenv("PGLOG")) {
+        fprintf(stderr, "GATE %u G%d.%d reading %u\n", hw_frame, G_No0, G_No1, readings);
+    }
 }
 
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src) {
@@ -310,7 +362,7 @@ void plat_frame(void) {
         char name[300];
         s32 want = pic_dir && hw_frame % pic_step == 0;
         snprintf(name, sizeof(name), "%s/%05u.ppm", pic_dir, hw_frame);
-        if (want || stats || quads) {
+        if (want || stats || quads == 1) {
             soft_draw(want ? name : 0, stats);
         }
         if (quads) {
@@ -319,7 +371,11 @@ void plat_frame(void) {
             u32 loads = video_stats.page_loads, backs = video_stats.page_backs, scanned = video_stats.scanned;
             video_draw();
             snprintf(bad, sizeof(bad), "%s/%05u-bad.ppm", pic_dir, hw_frame);
-            vbench_compare(soft_out, &any, &far, 0);
+            if (quads == 1) {
+                vbench_compare(soft_out, &any, &far, 0);
+            } else {
+                any = far = 0;
+            }
             if (far && pic_dir && ++bad_count <= 12) {
                 soft_draw(name, 0);
                 vbench_compare(soft_out, &any, &far, bad);
@@ -338,6 +394,10 @@ void plat_frame(void) {
         ram_dump();
     }
     if (ahead) {
+        u32 n;
+        for (n = 0; n < 10 && video_idle(); n++) {
+        }
+        load_gate();
         load_poll();
     }
     if (hw_frame >= frames_wanted) {
@@ -406,6 +466,8 @@ int main(int argc, char** argv) {
             sound = 1;
         } else if (!strcmp(argv[i], "-q")) {
             quads = 1;
+        } else if (!strcmp(argv[i], "-Q")) {     /* the same without comparing, faster */
+            quads = 2;
         } else if (!strcmp(argv[i], "-s")) {
             stats = 1;
         } else if (!strcmp(argv[i], "-p")) {
@@ -418,6 +480,10 @@ int main(int argc, char** argv) {
             dump_from = atoi(argv[++i]);
             dump_to = atoi(argv[++i]);
         }
+    }
+    trace_on = getenv("PGLOG") != 0;
+    if (getenv("STAGE")) {
+        force_stage = atoi(getenv("STAGE"));
     }
     signal(SIGSEGV, on_signal);
     signal(SIGFPE, on_signal);

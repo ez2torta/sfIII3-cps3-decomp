@@ -87,6 +87,10 @@ void sb_load(u32 at, const u8* src, u32 bytes) {
     memcpy(ram + at, src, bytes);
 }
 
+s32 sb_keyed(u32 channel) {
+    return 1;
+}
+
 void sb_settle(void) {
 }
 

@@ -19,6 +19,7 @@ static u16 text[224][384];
 
 void vb_page_read(u32 page, u32 count, u8* const* dst) {
     for (; count; count--, page++) {
+        plat_trace('R', page);
         soft_rom_read(page * GFX_PAGE, *dst++, GFX_PAGE);
     }
 }

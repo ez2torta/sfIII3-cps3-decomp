@@ -73,8 +73,8 @@ static void drop(u32 n) {
     }
 }
 
-/* room for a sample; the ones unused for longest give theirs. 0: everything there is sounding */
-static u32 room(u32 id, u32 size) {
+/* room for a sample; the ones unused for longest give theirs. 0: everything there is sounding, or used since keep */
+static u32 room(u32 id, u32 size, u32 keep) {
     for (;;) {
         u32 n, at = RAM_FIRST, best = NONE;
         for (n = 0; n <= placed; n++) {
@@ -98,7 +98,7 @@ static u32 room(u32 id, u32 size) {
                 best = n;
             }
         }
-        if (best == NONE) {
+        if (best == NONE || place[by_place[best]].used >= keep) {
             return 0;
         }
         drop(best);
@@ -150,9 +150,10 @@ static u32 fill(void) {
     return NONE;
 }
 
-static s32 fill_begin(u32 id) {
-    u32 size = ((length_of(id) >> halves(id)) + 4 + 3) & ~3;
-    if (room(id, size) == 0) {
+static s32 fill_begin(u32 id, u32 keep) {
+    /* in 32s, and so all the addresses: the store queues that copy it write no other way */
+    u32 size = ((length_of(id) >> halves(id)) + 4 + 31) & ~31;
+    if (room(id, size, keep) == 0) {
         return 0;
     }
     filling = id;
@@ -175,7 +176,7 @@ static void load(u32 id) {
     if (present(id)) {
         return;
     }
-    if (!fill_begin(id)) {
+    if (!fill_begin(id, ~0u)) {
         sound_stats.lost++;
         return;
     }
@@ -186,25 +187,52 @@ static void page_arrived(void) {
     page_have = page_coming;
 }
 
-/* load.c: go on with the first sample missing, up to the next page that it needs */
-s32 sound_ahead(u32 group, JOB* job) {
-    u32 from[2], to[2], k, i, page;
-    from[0] = sound_sets.common;
-    to[0] = sound_sets.end;
-    from[1] = sound_sets.group[group];
-    to[1] = (&sound_sets.group[group])[1];
+/* ---- load.c: go on with the first sample missing, up to the next page that it needs */
+
+#define MISSING 32
+static u16 missing[MISSING];    /* of sound effects that should be sounding */
+static u32 missing_n;
+
+static void missing_add(u32 id) {
+    u32 i;
+    for (i = 0; i < missing_n && missing[i] != id; i++) {
+    }
+    if (i == missing_n && i < MISSING) {
+        missing[missing_n++] = id;
+    }
+}
+
+static u32 next_missing(void) {
+    while (missing_n && present(missing[0])) {
+        u32 i;
+        for (missing_n--, i = 0; i < missing_n; i++) {
+            missing[i] = missing[i + 1];
+        }
+    }
+    return missing_n ? missing[0] : NONE;
+}
+
+/* what is missing of n ranges of the sets' list; the rest is marked as used, so that loading one does not throw it out */
+static u32 (*ahead)[2], ahead_n;
+static u32 next_ahead(void) {
+    u32 id = NONE, k, i;
+    for (k = 0; k < ahead_n; k++) {
+        for (i = ahead[k][0]; i < ahead[k][1]; i++) {
+            place[sound_sets.list[i]].used = tick;
+            if (id == NONE && !present(sound_sets.list[i])) {
+                id = sound_sets.list[i];
+            }
+        }
+    }
+    return id;
+}
+
+static s32 ahead_job(u32 (*next)(void), u32 keep, JOB* job) {
+    u32 page;
     for (;;) {
         if (filling == NONE) {
-            u32 id = NONE;
-            for (k = 0; k < 2 && id == NONE; k++) {
-                for (i = from[k]; i < to[k]; i++) {
-                    place[sound_sets.list[i]].used = tick;
-                    if (id == NONE && !present(sound_sets.list[i])) {
-                        id = sound_sets.list[i];
-                    }
-                }
-            }
-            if (id == NONE || !fill_begin(id)) {
+            u32 id = next();
+            if (id == NONE || !fill_begin(id, keep)) {
                 return 0;
             }
         }
@@ -223,7 +251,41 @@ s32 sound_ahead(u32 group, JOB* job) {
     return 1;
 }
 
+s32 sound_missing(JOB* job) {
+    if (next_missing() == NONE) {
+        return 0;
+    }
+    if (ahead_job(next_missing, ~0u, job)) {
+        return 1;
+    }
+    missing_n = 0;              /* there is no room for it, or nothing is left */
+    return 0;
+}
+
+s32 sound_ahead(u32 group, JOB* job) {
+    u32 r[2][2];
+    r[0][0] = sound_sets.common;
+    r[0][1] = sound_sets.end;
+    r[1][0] = sound_sets.group[group];
+    r[1][1] = (&sound_sets.group[group])[1];
+    ahead = r;
+    ahead_n = 2;
+    return ahead_job(next_ahead, tick, job);     /* what load.c wants more has just been marked with this tick */
+}
+
+s32 sound_codes_ahead(const u16* codes, JOB* job) {
+    u32 r[64][2];
+    for (ahead_n = 0; codes[ahead_n] && ahead_n < 64; ahead_n++) {
+        r[ahead_n][0] = sound_sets.code[codes[ahead_n]];
+        r[ahead_n][1] = (&sound_sets.code[codes[ahead_n]])[1];
+    }
+    ahead = r;
+    return ahead_job(next_ahead, tick, job);
+}
+
 /* mark first, so that loading one does not throw out another of the same set */
+s32 sound_waited;
+
 static void want(u32 first, u32 end) {
     u32 i;
     tick++;
@@ -232,6 +294,7 @@ static void want(u32 first, u32 end) {
     }
     for (i = first; i < end; i++) {
         if (!present(sound_sets.list[i])) {
+            sound_waited = 1;
             load(sound_sets.list[i]);
         }
     }
@@ -256,13 +319,27 @@ void sound_fighter(u32 group) {
 }
 
 void sound_code(u32 code) {
+    u32 i;
     if (code >= 4096) {
         return;
     }
     if (code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1) {
         want_match();
     }
-    want(sound_sets.code[code], (&sound_sets.code[code])[1]);
+    if (code < 64) {            /* music: its first notes would be lost */
+        want(sound_sets.code[code], (&sound_sets.code[code])[1]);
+        return;
+    }
+    tick++;
+    for (i = sound_sets.code[code]; i < (&sound_sets.code[code])[1]; i++) {
+        place[sound_sets.list[i]].used = tick;
+        if (!present(sound_sets.list[i])) {
+            missing_add(sound_sets.list[i]);
+#ifdef TRACE
+            plat_trace('M', code);
+#endif
+        }
+    }
 }
 
 /* ---- the voices */
@@ -364,12 +441,31 @@ static void voices_follow(void) {
     }
 }
 
+/* Voices whose sample is still on its way. One that the game lets go meanwhile sounds later for as long as it had. */
+#define TOO_LATE 45
+static u32 waiting, held;
+static u32 wait_since[VOICES], wait_gate[VOICES], hold_until[VOICES];
+
 void sound_tick(void) {
     const SNDREGS* r = (const SNDREGS*)SOUND_REG;
     u32 key = *(u16*)SOUND_KEY_ON, start, stop, v, i;
     tick++;
-    start = key & (~key_now | hw_key_off);
-    stop = (key_now & ~key) | start;
+    for (v = 0; v < VOICES; v++) {
+        if (tick >= hold_until[v]) {
+            held &= ~(1 << v);
+        }
+        if (waiting >> v & 1) {
+            if (key & hw_key_off & 1 << v) {            /* another note took the voice */
+                waiting &= ~(1 << v);
+                sound_stats.lost++;
+            } else if (!(key >> v & 1) && wait_gate[v] == 0) {
+                wait_gate[v] = tick - wait_since[v];
+            }
+        }
+    }
+    start = (key & (~key_now | hw_key_off | held)) | waiting;
+    held &= ~start;
+    stop = (key_now & ~key & ~held) | start;
     hw_key_off = 0;
     voices_follow();
     for (v = 0; v < VOICES; v++) {
@@ -393,16 +489,36 @@ void sound_tick(void) {
             if (id == SAMPLES || end <= from) {
                 sound_stats.unknown++;
                 start &= ~(1 << v);
+                waiting &= ~(1 << v);
                 continue;
             }
             place[id].used = tick;
             if (!present(id)) {
-                sound_stats.late++;
-                load(id);
-            }
-            if (!present(id)) {
+                if (!(waiting >> v & 1)) {
+                    waiting |= 1 << v;
+                    wait_since[v] = tick;
+                    wait_gate[v] = 0;
+                    sound_stats.late++;
+#ifdef TRACE
+                    plat_trace('L', id);
+#endif
+                } else if (tick - wait_since[v] > TOO_LATE) {
+                    wait_since[v] = tick;
+                    if (!(key >> v & 1)) {
+                        waiting &= ~(1 << v);
+                        sound_stats.lost++;
+                    }
+                }
+                missing_add(id);
                 start &= ~(1 << v);
                 continue;
+            }
+            if (waiting >> v & 1) {
+                waiting &= ~(1 << v);
+                if (!(key >> v & 1)) {
+                    held |= 1 << v;
+                    hold_until[v] = tick + wait_gate[v];
+                }
             }
             voice_sample[v] = id;
             key_now |= 1 << v;
@@ -422,15 +538,43 @@ void sound_tick(void) {
                 put_both(v, 12, (s->end - s->start) >> half);
             }
             voice_step[v] = r->pitch * (37286.93f / 4096 / 1000000);
-            put_both(v, 0, (voice_ended >> v & 1 ? 0 : REG0_KEY) | (loops ? REG0_LOOP : 0) | REG0_8BIT | at >> 16);
+            /* a voice that starts gets its key bit last of all, below */
+            put_both(v, 0, ((voice_ended | start) >> v & 1 ? 0 : REG0_KEY) | (loops ? REG0_LOOP : 0) | REG0_8BIT | at >> 16);
             put_both(v, 0x18, pitch(r->pitch, half));
             put(v * 2, 0x28, level(r->volume_left) << 8 | 0x20);
             put(v * 2 + 1, 0x28, level(r->volume_right) << 8 | 0x20);
         }
     }
-    if (start) {
+    /* The note before is still fading in its channels, and they go on through the sample. When one reaches the end, or the
+       new end that it has just been given, the chip stops it and clears its key bit: set before that, the note would be
+       lost, often on one side only. So they get time to notice, the bits go right before the order, and are looked at. */
+    for (i = 0; start && i < 4; i++) {
+        u32 again = 0;
         sb_settle();
+        for (v = 0; v < VOICES; v++) {
+            if (start >> v & 1) {
+                put_both(v, 0, sent[v * 2][0] | REG0_KEY);
+            }
+        }
         sb_write(0, 0, sent[0][0] | REG0_DO);
+        for (v = 0; v < VOICES; v++) {
+            if (start >> v & 1 && !(sb_keyed(v * 2) && sb_keyed(v * 2 + 1))) {
+                again |= 1 << v;                        /* both sides, so that they sound together */
+                put_both(v, 0, sent[v * 2][0] & ~REG0_KEY);
+            }
+        }
+        if (again) {
+            sound_stats.again++;
+            sb_write(0, 0, sent[0][0] | REG0_DO);
+        }
+        start = again;
+    }
+}
+
+void sound_hush(void) {
+    u32 c;
+    for (c = 0; c < VOICES * 2; c++) {
+        put(c, 0x28, 0xFF20);
     }
 }
 

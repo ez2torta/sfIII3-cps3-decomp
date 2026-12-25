@@ -16,18 +16,24 @@ typedef struct {
     void (*arrived)(void);
 } JOB;
 
-void load_poll(void);                   /* every frame: watch who has been chosen, and keep the disc busy */
+void load_poll(void);                   /* often: guess what comes next, and keep the disc busy */
+s32 load_gate(void);                    /* once a frame: if a scene begins, wait for all of it. 1: it did wait */
 void load_wait(void);                   /* before any other reading: finish the one going on */
-void load_forget(u32 group);            /* a fighter's data has just been loaded in full */
 
 /* the next thing that a fighter lacks; 0: nothing, or no room for it now */
 s32 cg_ahead(u32 group, JOB* job);
 s32 video_ahead(u32 group, JOB* job);
 s32 sound_ahead(u32 group, JOB* job);
+/* the same for a scene: pages (first, count, ..., 0) and sound codes (..., 0) */
+void video_pass(void);                  /* before going through them all, the most wanted first */
+s32 video_pages_ahead(const u16* runs, JOB* job);
+s32 sound_codes_ahead(const u16* codes, JOB* job);
+s32 sound_missing(JOB* job);            /* the sound effects that the game has asked for already */
 
 /* ---- the back end: one reading at a time */
 void lb_start(const JOB* job);
 s32 lb_done(void);
 void lb_wait(void);
+void plat_loading(u32 readings);        /* the game waits, and has waited for this many readings */
 
 #endif

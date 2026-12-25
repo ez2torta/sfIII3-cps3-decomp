@@ -13,6 +13,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
 | `sound.c` | the sound chip's voices on the AICA |
+| `load.c`, `scenes.h`, `../tools/mkscenes.py` | reading the disc ahead of time |
 | `force.c` | short cuts to the bonus stages and the endings, for the tests |
 | `sbench.c` | the reference sound, and a simulation of the AICA |
 | `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
@@ -60,6 +61,8 @@ The arcade's sound driver runs as it is, once a frame, and writes to 16 voices t
 the voices to the AICA after each tick: the same samples, not compressed, with two channels for each voice (left and
 right). The ARM processor is not used. Sound RAM holds the samples of the common effects, both fighters and the music;
 `../tools/mksnd.py` works out which each sound needs, and they are read from `GFX.BIN`, where the arcade has them too.
+The addresses there are multiples of 32, which the copy needs, and the key bits are written last and checked: the chip clears
+them by itself when a channel ends.
 
 `sbench.c` mixes on the PC what the arcade's chip would play, with the formulas of MAME's driver, and what the AICA's
 registers would: `game-le <frames> -g gfx.bin -w <dir>` compares the loudness of every tick and writes both as WAV.
@@ -73,9 +76,26 @@ is 6 dB quieter, to leave room for loud mixes; the two samples longer than 65535
 
 ## Loading
 
-`load.c` reads a fighter's patterns, graphics and samples in the background from the moment they are chosen, with a
-thread that only waits for the drive. What is still missing when the match starts is read there and then, so the game's
-logic never depends on the speed of the disc. `game-le ... -q -w <dir> -a` does the same on the PC.
+`load.c` guesses from the phase of the game what comes next (fighters, stage, menus, bonus stage, ending and their sounds)
+and reads it in the background, with a thread that only waits for the drive. What each scene needs is in `scenes.h`,
+made by `../tools/mkscenes.py` from traces of the game (`PGLOG=1 game-le ... -Q -a -w <dir>/`). What has not arrived is read
+when it is needed, with the game stopped, so its logic never depends on the speed of the disc; only sound effects do not
+stop it, and are heard some frames late instead. `game-le ... -q -w <dir> -a` does the same on the PC, and its `PG R` lines
+of the trace are the pages that the console would wait for, about 15 ms each.
+
+A scene does not begin until what it needs is there (`load_gate`): the opening, the selection, each match, the bonus stages
+and the endings wait up to about a second, with "NOW LOADING..." on the screen if it takes more than a tenth.
+
+## Time
+
+The sound driver advances one step for each frame of the game, so a late frame is heard as a wrong rhythm. The game
+therefore never waits for the picture: when a frame takes too long its drawing is left out and the game catches up
+(`plat_vblank_wait` in `dc.c`). New graphics are unpacked before the drawing, for at most 9 ms of each frame; if that is
+not enough the screen keeps the frame before (`video_draw`), and long streams are gone through ahead in idle time
+(`video_idle`). The opening's sound stays within 5 ms of MAME's.
+
+`make cdi DIAG=1` builds a disc that checks its own copies and shows the counters on the screen; `STAGE=n` (PC) and the
+third number of `FORCE` choose the stage.
 
 ## Memory
 

@@ -65,7 +65,7 @@ void hw_set_imask(s32 level);
 s32 hw_get_imask(void);
 
 /* entry i of a table whose pointer may be 0 */
-extern s32 force_fight, force_ending, force_hands_off;       /* force.c */
+extern s32 force_fight, force_ending, force_hands_off, force_stage;       /* force.c */
 void force_frame(void);
 const void* hw_null(u32 ofs);
 extern s32 hw_call_se_deep;             /* see Call_Se in prep.py */
