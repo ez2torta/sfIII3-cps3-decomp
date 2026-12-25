@@ -7,6 +7,7 @@
 #include "hw.h"
 #include "video.h"
 #include "soft.h"
+#include "load.h"
 
 static u8 tex[ATLASES][65536];          /* in the PowerVR's order */
 static u16 pal[ATLASES][256];

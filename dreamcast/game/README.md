@@ -22,7 +22,8 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
     make HOST=dc prep && make -j8 HOST=dc cdi       # in the KallistiOS image
     make HOST=le prep && make -j8 HOST=le           # PC, little-endian; be: big-endian; san: reports overruns
 
-`CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script.
+`CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script,
+`LOG=1` prints times, disc readings and the pad.
 The results contain ROM data: do not distribute them.
 
 ## Picture
@@ -38,6 +39,19 @@ draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on eve
 Known differences: a shadow multiplies the picture by the average strength of the stage's shade colours, where the
 arcade picks each colour from a table; where two shadows cross the console darkens twice.
 
+## Display and controls
+
+| Cable | Mode |
+|---|---|
+| VGA | 480p, each line of the game twice |
+| RGB, S-Video, composite | 240p, line for line; 480i when B is held while the game starts |
+
+The arcade shows 384x224 as 4:3. Lines keep a whole scale; across, the PowerVR draws 1280 pixels and averages pairs.
+The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all the screen with uneven lines.
+
+X, Y and L are the punches, A, B and R the kicks. Both triggers and Start, then let go: a coin. Meanwhile, left and
+right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them.
+
 ## Sound
 
 The arcade's sound driver runs as it is, once a frame, and writes to 16 voices that play 8 bit samples. `sound.c` copies
@@ -50,6 +64,12 @@ registers would: `game-le <frames> -g gfx.bin -w <dir>` compares the loudness of
 
 Known differences: the AICA rounds the pitch to 1/1024 of an octave's base and interpolates between samples; everything
 is 6 dB quieter, to leave room for loud mixes; the two samples longer than 65535 are kept at half their rate.
+
+## Loading
+
+`load.c` reads a fighter's patterns, graphics and samples in the background from the moment they are chosen, with a
+thread that only waits for the drive. What is still missing when the match starts is read there and then, so the game's
+logic never depends on the speed of the disc. `game-le ... -q -w <dir> -a` does the same on the PC.
 
 ## Memory
 

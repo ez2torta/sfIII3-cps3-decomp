@@ -13,6 +13,7 @@
 #include "romdata.h"
 #include "extern.h"
 #include "hw.h"
+#include "load.h"
 
 /* ---- memory map */
 
@@ -471,18 +472,61 @@ static s32 cg_find_frame(void) {
     return best;
 }
 
+static void cg_put(u32 page, s32 f) {
+    u32 group = cg_page_group(page), first = cg_dir->page_first[page];
+    u32 end = page + 1 < cg_dir->group_page[group + 1] ? cg_dir->page_first[page + 1] : (group + 1) * CG_GROUP;
+    cg_relocate((CharGfxEntry*)cg_frame[f], end - first);
+    cg_frame_page[f] = page + 1;
+    cg_page_frame[page] = f + 1;
+}
+
+/* load.c: a page that is on its way holds its frame, but is not to be found yet */
+static s32 cg_coming_page, cg_coming_frame;
+
+static void cg_arrived(void) {
+    cg_put(cg_coming_page, cg_coming_frame);
+}
+
+s32 cg_ahead(u32 group, JOB* job) {
+    u32 page;
+    s32 i;
+    for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1] && cg_page_frame[page]; page++) {
+    }
+    if (page == cg_dir->group_page[group + 1]) {
+        return 0;
+    }
+    cg_group_used[group] = hw_frame + 1;
+    for (i = 0; i < CG_FRAMES && cg_frame_page[i]; i++) {
+    }
+    if (i == CG_FRAMES) {       /* only what has not been on screen for a while may go */
+        for (i = 0; i < CG_FRAMES && cg_group_used[cg_page_group(cg_frame_page[i] - 1)] + 60 > hw_frame; i++) {
+        }
+        if (i == CG_FRAMES) {
+            return 0;
+        }
+        cg_page_frame[cg_frame_page[i] - 1] = 0;
+    }
+    cg_coming_page = page;
+    cg_coming_frame = i;
+    cg_frame_page[i] = page + 1;
+    job->file = FILE_CGCHAR;
+    job->page = page;
+    job->count = 1;
+    job->to[0] = (u8*)cg_frame[i];
+    job->arrived = cg_arrived;
+    return 1;
+}
+
 static void cg_load_group(s32 group) {
     u32 page;
+    load_wait();
     plat_fighter(group);
+    load_forget(group);
     for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1]; page++) {
         if (cg_page_frame[page] == 0) {
             s32 f = cg_find_frame();
-            u32 first = cg_dir->page_first[page];
-            u32 end = page + 1 < cg_dir->group_page[group + 1] ? cg_dir->page_first[page + 1] : (group + 1) * CG_GROUP;
             plat_cg_read(page * CG_PAGE, cg_frame[f], CG_PAGE);
-            cg_relocate((CharGfxEntry*)cg_frame[f], end - first);
-            cg_frame_page[f] = page + 1;
-            cg_page_frame[page] = f + 1;
+            cg_put(page, f);
         }
     }
 }

@@ -12,6 +12,7 @@
 #include "hw.h"
 #include "video.h"
 #include "sound.h"
+#include "load.h"
 
 #define ALIGN(n) __attribute__((aligned(n)))
 #define VOICES 16
@@ -105,49 +106,120 @@ static u32 room(u32 id, u32 size) {
     }
 }
 
-/* the samples are in the graphics ROM's first 8 MB; list goes by address, so a page serves several */
+/* The samples are in the graphics ROM's first 8 MB. The lists go by address, so a page serves several. */
 static u8 page_mem[GFX_PAGE] ALIGN(32);
-static u32 page_have = NONE;
+static u32 page_have = NONE, page_coming;
 
-static u8 rom_byte(u32 p) {
-    if (p / GFX_PAGE != page_have) {
-        u8* to = page_mem;
-        page_have = p / GFX_PAGE;
-        vb_page_read(page_have, 1, &to);
-    }
-    return page_mem[p % GFX_PAGE];
+/* the sample being copied, how far, and the part of it not sent yet */
+static u32 filling = NONE, fill_done, part_fill;
+static u8 part[2048] ALIGN(32);
+
+static s32 present(u32 id) {
+    return place[id].size != 0 && id != filling;
 }
 
-static void load(u32 id) {
-    static u8 part[2048] ALIGN(32);
-    const SNDSAMPLE* s = &snd_sample_rom_tbl[id];
-    u32 half = halves(id), count = length_of(id) >> half, size = (count + 4 + 3) & ~3, at, i, n = 0;
-    at = room(id, size);
-    if (at == 0) {
-        sound_stats.lost++;
-        return;
-    }
-    for (i = 0; i < size; i++) {
-        u32 p;
-        if (i < count) {
-            p = s->start + (i << half);
-        } else {                /* what the chip may read past the end, between one sample and the next */
-            p = s->loop < s->end ? s->loop + ((i - count) << half) % (s->end - s->loop) : 0;
-        }
-        if (i >= count && s->loop >= s->end) {
-            part[n++] = 0;
-        } else if (half) {
-            part[n++] = ((s8)rom_byte(p) + (s8)rom_byte(p + 1)) >> 1;
+/* Copy as much as the page in memory allows. Returns the page it needs next, or NONE when the sample is complete. */
+static u32 fill(void) {
+    const SNDSAMPLE* s = &snd_sample_rom_tbl[filling];
+    u32 half = halves(filling), count = length_of(filling) >> half, size = place[filling].size, i = fill_done, n = part_fill;
+    s32 loops = s->loop < s->end;
+    for (; i < size; i++) {
+        if (i < count || loops) {
+            /* past the end: what the chip may read between the last sample and the next */
+            u32 p = i < count ? s->start + (i << half) : s->loop + ((i - count) << half) % (s->end - s->loop);
+            if (p / GFX_PAGE != page_have) {
+                fill_done = i;
+                part_fill = n;
+                return p / GFX_PAGE;
+            }
+            p %= GFX_PAGE;
+            /* both long samples start at an even address, so a pair is in one page */
+            part[n++] = half ? ((s8)page_mem[p] + (s8)page_mem[p + 1]) >> 1 : page_mem[p];
         } else {
-            part[n++] = rom_byte(p);
+            part[n++] = 0;
         }
         if (n == sizeof(part) || i + 1 == size) {
-            sb_load(at + i + 1 - n, part, n);
+            sb_load(place[filling].at + i + 1 - n, part, n);
             n = 0;
         }
     }
     sound_stats.loads++;
     sound_stats.bytes += size;
+    filling = NONE;
+    return NONE;
+}
+
+static s32 fill_begin(u32 id) {
+    u32 size = ((length_of(id) >> halves(id)) + 4 + 3) & ~3;
+    if (room(id, size) == 0) {
+        return 0;
+    }
+    filling = id;
+    fill_done = part_fill = 0;
+    return 1;
+}
+
+static void fill_finish(void) {
+    u32 page;
+    load_wait();
+    while (filling != NONE && (page = fill()) != NONE) {
+        u8* to = page_mem;
+        page_have = page;
+        vb_page_read(page, 1, &to);
+    }
+}
+
+static void load(u32 id) {
+    fill_finish();          /* one left half way by sound_ahead, perhaps this one */
+    if (present(id)) {
+        return;
+    }
+    if (!fill_begin(id)) {
+        sound_stats.lost++;
+        return;
+    }
+    fill_finish();
+}
+
+static void page_arrived(void) {
+    page_have = page_coming;
+}
+
+/* load.c: go on with the first sample missing, up to the next page that it needs */
+s32 sound_ahead(u32 group, JOB* job) {
+    u32 from[2], to[2], k, i, page;
+    from[0] = sound_sets.common;
+    to[0] = sound_sets.end;
+    from[1] = sound_sets.group[group];
+    to[1] = (&sound_sets.group[group])[1];
+    for (;;) {
+        if (filling == NONE) {
+            u32 id = NONE;
+            for (k = 0; k < 2 && id == NONE; k++) {
+                for (i = from[k]; i < to[k]; i++) {
+                    place[sound_sets.list[i]].used = tick;
+                    if (id == NONE && !present(sound_sets.list[i])) {
+                        id = sound_sets.list[i];
+                    }
+                }
+            }
+            if (id == NONE || !fill_begin(id)) {
+                return 0;
+            }
+        }
+        page = fill();
+        if (page != NONE) {
+            break;
+        }
+    }
+    page_have = NONE;
+    page_coming = page;
+    job->file = FILE_GFX;
+    job->page = page;
+    job->count = 1;
+    job->to[0] = page_mem;
+    job->arrived = page_arrived;
+    return 1;
 }
 
 /* mark first, so that loading one does not throw out another of the same set */
@@ -158,7 +230,7 @@ static void want(u32 first, u32 end) {
         place[sound_sets.list[i]].used = tick;
     }
     for (i = first; i < end; i++) {
-        if (place[sound_sets.list[i]].size == 0) {
+        if (!present(sound_sets.list[i])) {
             load(sound_sets.list[i]);
         }
     }
@@ -323,11 +395,11 @@ void sound_tick(void) {
                 continue;
             }
             place[id].used = tick;
-            if (place[id].size == 0) {
+            if (!present(id)) {
                 sound_stats.late++;
                 load(id);
             }
-            if (place[id].size == 0) {
+            if (!present(id)) {
                 start &= ~(1 << v);
                 continue;
             }

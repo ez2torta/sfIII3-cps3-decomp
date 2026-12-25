@@ -9,6 +9,7 @@
 
 #include "hw.h"
 #include "video.h"
+#include "load.h"
 
 #define ALIGN(n) __attribute__((aligned(n)))
 #define NONE 0xFFFF
@@ -75,12 +76,16 @@ static void pages_load(u32 page, u32 count) {
         to[i] = frame_mem[frame_take(page + i)];
     }
     video_stats.page_loads += count;
+    load_wait();
     vb_page_read(page, count, to);
 }
 
 static const u8* page_get(u32 page) {
     if (page >= GFX_PAGES) {
         plat_fatal("graphics past the end of the ROM");
+    }
+    if (page_frame[page] == NONE) {
+        load_wait();                /* it may be the one on its way */
     }
     if (page_frame[page] == NONE) {
         s32 s = spare_find(page);
@@ -106,6 +111,7 @@ static const u8* page_get(u32 page) {
 void video_preload(u32 first, u32 count) {
     u32 end = first + count, n;
     s32 s;
+    load_wait();
     while (first < end) {
         if (page_frame[first] != NONE) {
             frame_used[page_frame[first++]] = ++page_tick;
@@ -139,6 +145,56 @@ void video_fighter(u32 group) {
     if (group < 20) {
         video_preload(fighter_pages[group][0], fighter_pages[group][1]);
     }
+}
+
+/* load.c: pages on their way hold their frames, out of reach of the others */
+static u32 coming_page, coming_count;
+static s32 coming_frame[JOB_PARTS];
+
+static void pages_arrived(void) {
+    u32 i;
+    for (i = 0; i < coming_count; i++) {
+        s32 f = coming_frame[i];
+        frame_page[f] = coming_page + i;
+        page_frame[coming_page + i] = f;
+        frame_used[f] = ++page_tick;
+    }
+}
+
+static s32 pages_ahead(u32 first, u32 count, JOB* job) {
+    u32 i;
+    for (; count && (page_frame[first] != NONE || spare_find(first) >= 0); first++, count--) {
+    }
+    for (i = 0; i < count && i < JOB_PARTS && page_frame[first + i] == NONE && spare_find(first + i) < 0; i++) {
+    }
+    if (i == 0) {
+        return 0;
+    }
+    coming_page = first;
+    coming_count = i;
+    for (i = 0; i < coming_count; i++) {
+        s32 f = frame_take(first + i);
+        page_frame[first + i] = NONE;
+        frame_page[f] = NONE;
+        frame_used[f] = 0xFFFFFFFF;
+        coming_frame[i] = f;
+        job->to[i] = frame_mem[f];
+    }
+    job->file = FILE_GFX;
+    job->page = first;
+    job->count = coming_count;
+    job->arrived = pages_arrived;
+    return 1;
+}
+
+s32 video_ahead(u32 group, JOB* job) {
+    u32 i;
+    for (i = 0; i < sizeof(common_pages) / sizeof(common_pages[0]); i++) {
+        if (pages_ahead(common_pages[i][0], common_pages[i][1], job)) {
+            return 1;
+        }
+    }
+    return pages_ahead(fighter_pages[group][0], fighter_pages[group][1], job);
 }
 
 /* ---- what each tile of character RAM holds */

@@ -7,6 +7,7 @@
  */
 
 #include <kos.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -21,6 +22,7 @@ typedef unsigned int u32;
 #include "hw.h"
 #include "video.h"
 #include "sound.h"
+#include "load.h"
 
 extern s16 G_No0, G_No1, G_No2, G_No3;
 
@@ -125,10 +127,59 @@ static inline u32 argb(u32 c) {
     return 0x8000 | (c & 31) << 10 | (c & 0x3E0) | (c >> 10 & 31);
 }
 
+/* The game's 384x224 on the screen. Lines are never resampled, unless the picture fills the screen: one for one in 240p,
+ * two for one in 480i (so both fields are the same picture, and it does not flicker) and 480p. Across there is no whole
+ * scale to 4:3: the PowerVR draws 1280 pixels and averages them in pairs, which hides the uneven widths. */
+enum { SIZE_4_3, SIZE_WIDE, SIZE_FULL, SIZES };
+#ifndef VIDEO
+#define VIDEO 0                 /* for tests: bits 0-3 1: 480i on a TV, bits 4-7 size, bit 8 scanlines */
+#endif
+static s32 lines_out, size_now = VIDEO >> 4 & 15, scanlines = VIDEO >> 8 & 1;
+static float pic_x, pic_y, pic_w, pic_h;
+static pvr_ptr_t scan_mem;
+
+static void picture_size(void) {
+    /* 4:3 would be 597.3 pixels, but 1200 / 384 is 25 / 8: edges fall on eighths, and 1/16 more keeps them all away from
+     * the points where the PowerVR looks at a texture, which could then show the tile next to it as a thin line */
+    pic_w = size_now == SIZE_4_3 ? 1200 : 1280;
+    pic_h = size_now == SIZE_FULL ? lines_out : lines_out / 240 * 224;
+    pic_x = (1280 - pic_w) / 2 + (size_now == SIZE_4_3 ? 1 / 16.0f : 0);
+    pic_y = (lines_out - pic_h) / 2;
+}
+
+/* A VGA cable gives 480p. A television gives 240p, or 480i when B is held as the game starts. */
+static void video_mode(void) {
+    s32 il = VIDEO & 15;
+    if (vid_check_cable() == CT_VGA) {
+        lines_out = 480;
+        vid_set_mode(DM_640x480, PM_RGB565);
+    } else {
+        maple_device_t* dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+        cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
+        if (il || (c && c->buttons & CONT_B)) {
+            lines_out = 480;
+            vid_set_mode(DM_640x480_NTSC_IL, PM_RGB565);
+        } else {
+            vid_mode_t m = vid_builtin[DM_320x240_NTSC];
+            lines_out = 240;
+            m.width = 640;
+            m.flags &= ~VID_PIXELDOUBLE;
+            m.pm = PM_RGB565;
+            m.bitmapy = 18;         /* as in 480i: from 24, 240 lines go past the 262 of the signal */
+            m.bordery1 = 18;
+            m.bordery2 = 258;
+            vid_set_mode_ex(&m);
+        }
+    }
+    printf("BOOT video %d lines, cable %d\n", (int)lines_out, vid_check_cable());
+    picture_size();
+}
+
 static void picture_init(void) {
     static pvr_init_params_t params = {
-        { PVR_BINSIZE_0, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_32 }, 384 * 1024, 0, 0, 0, 3, 0
+        { PVR_BINSIZE_0, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_16 }, 384 * 1024, 0, 1, 0, 2, 0
     };
+    static u16 scan[64] __attribute__((aligned(32)));
     s32 i, b;
     pvr_init(&params);
     pvr_set_pal_format(PVR_PAL_ARGB1555);
@@ -143,10 +194,15 @@ static void picture_init(void) {
     atlas_mem = pvr_mem_malloc(ATLASES * VQ_SIZE);
     char_mem = pvr_mem_malloc(512 * 32);
     spare_mem = pvr_mem_malloc(GFX_SPARE * GFX_PAGE);
+    scan_mem = pvr_mem_malloc(128);
+    for (i = 0; i < 64; i++) {
+        scan[i] = i & 8 ? 0x8410 : 0xFFFF;      /* every second line at half its light */
+    }
     printf("BOOT video memory free %u, atlases at %p\n", (u32)pvr_mem_available(), atlas_mem);
-    if (!atlas_mem || !char_mem || !spare_mem) {
+    if (!atlas_mem || !char_mem || !spare_mem || !scan_mem) {
         plat_fatal("video memory");
     }
+    pvr_txr_load(scan, scan_mem, 128);
 }
 
 void vb_spare_put(u32 n, const u8* page) {
@@ -198,8 +254,8 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
     draw_start = timer_us_gettime64();
     pvr_wait_ready();
     wait_us = timer_us_gettime64() - draw_start;
-    scale_x = 640.0f / 384.0f * 64.0f / zx;
-    scale_y = 480.0f / 224.0f * 64.0f / zy;
+    scale_x = pic_w / 384.0f * 64.0f / zx;
+    scale_y = pic_h / 224.0f * 64.0f / zy;
     depth = 1.0f;
     last_state = ~0u;
     shadow_count = 0;
@@ -255,7 +311,7 @@ static void atlas_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s3
     if (flip & FLIP_Y) {
         s = v0; v0 = v1; v1 = s;
     }
-    quad(x * scale_x, y * scale_y, (x + w) * scale_x, (y + h) * scale_y, z, u0, v0, u1, v1);
+    quad(pic_x + x * scale_x, pic_y + y * scale_y, pic_x + (x + w) * scale_x, pic_y + (y + h) * scale_y, z, u0, v0, u1, v1);
 }
 
 void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 shadow) {
@@ -295,24 +351,51 @@ void vb_char_palette(u32 pal, const u16* c) {
 }
 
 void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip) {
-    const float sx = 640.0f / 384.0f, sy = 480.0f / 224.0f;     /* the text does not zoom */
+    const float sx = pic_w / 384.0f, sy = pic_h / 224.0f;     /* the text does not zoom */
     float u0 = flip & FLIP_X ? 1 : 0, v0 = flip & FLIP_Y ? 1 : 0;
     header(0x10000 | no << 5 | pal, PVR_LIST_PT_POLY, PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(pal) | PVR_TXRFMT_TWIDDLED, 8,
            (u32)char_mem + no * 32);
-    quad(x * sx, y * sy, (x + 8) * sx, (y + 8) * sy, 100.0f, u0, v0, 1 - u0, 1 - v0);
+    quad(pic_x + x * sx, pic_y + y * sy, pic_x + (x + 8) * sx, pic_y + (y + 8) * sy, 100.0f, u0, v0, 1 - u0, 1 - v0);
+}
+
+/* what sticks out of the picture goes under a black frame */
+static void frame_draw(void) {
+    pvr_sprite_cxt_t cx;
+    pvr_sprite_hdr_t hdr, *out;
+    if (size_now == SIZE_FULL) {
+        return;
+    }
+    pvr_sprite_cxt_col(&cx, PVR_LIST_PT_POLY);
+    cx.gen.culling = PVR_CULLING_NONE;
+    pvr_sprite_compile(&hdr, &cx);
+    hdr.argb = 0xFF000000;
+    out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
+    *out = hdr;
+    pvr_dr_commit(out);
+    quad(0, 0, 1280, pic_y, 200, 0, 0, 0, 0);
+    quad(0, pic_y + pic_h, 1280, lines_out, 200, 0, 0, 0, 0);
+    if (pic_x > 0) {
+        quad(0, 0, pic_x, lines_out, 200, 0, 0, 0, 0);
+        quad(pic_x + pic_w, 0, 1280, lines_out, 200, 0, 0, 0, 0);
+    }
 }
 
 void vb_end(void) {
-    u32 i;
+    u32 i, scan = scanlines && lines_out == 480 && size_now != SIZE_FULL;
+    frame_draw();
     pvr_dr_finish();
     pvr_list_finish();
-    if (shadow_count) {
+    if (shadow_count || scan) {
         pvr_list_begin(PVR_LIST_TR_POLY);
         pvr_dr_init(&dr);
         last_state = ~0u;
         for (i = 0; i < shadow_count; i++) {
             atlas_quad(shadows[i].a, shadows[i].n, shadows[i].top, shadows[i].lines, shadows[i].x, shadows[i].y, shadows[i].w, shadows[i].h,
                        shadows[i].flip, shadows[i].z, PVR_LIST_TR_POLY);
+        }
+        if (scan) {
+            header(0x20000, PVR_LIST_TR_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 8, (u32)scan_mem);
+            quad(0, 0, 1280, 480, 300, 0, 0, 160, 60);
         }
         pvr_dr_finish();
         pvr_list_finish();
@@ -339,22 +422,60 @@ static void disc_read(file_t* file, const char* name, u32 ofs, void* dst, u32 by
 }
 
 static u32 disc_us, disc_pages;
+static file_t disc_file[2] = { FILEHND_INVALID, FILEHND_INVALID };
+static const char* const disc_name[2] = { "/cd/GFX.BIN", "/cd/CGCHAR.BIN" };
 
 void vb_page_read(u32 page, u32 count, u8* const* dst) {
-    static file_t file = FILEHND_INVALID;
     uint64_t t = timer_us_gettime64();
     for (disc_pages += count; count; count--, page++) {
-        disc_read(&file, "/cd/GFX.BIN", page * GFX_PAGE, *dst++, GFX_PAGE);
+        disc_read(&disc_file[FILE_GFX], disc_name[FILE_GFX], page * GFX_PAGE, *dst++, GFX_PAGE);
     }
     disc_us += timer_us_gettime64() - t;
 }
 
 void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
-    static file_t file = FILEHND_INVALID;
     uint64_t t = timer_us_gettime64();
-    disc_read(&file, "/cd/CGCHAR.BIN", ofs, dst, bytes);
+    disc_read(&disc_file[FILE_CGCHAR], disc_name[FILE_CGCHAR], ofs, dst, bytes);
     disc_us += timer_us_gettime64() - t;
     disc_pages++;
+}
+
+/* load.c's readings, in a thread of the same priority: the drive writes to memory by itself, and the thread only looks
+ * now and then whether it has finished. The files are never used by both threads: load_wait comes before. */
+static JOB reading;
+static volatile s32 reading_done = 1;
+static semaphore_t reading_go = SEM_INITIALIZER(0);
+static u32 ahead_pages;
+
+static void* disc_thread(void* arg) {
+    for (;;) {
+        u32 i;
+        sem_wait(&reading_go);
+        for (i = 0; i < reading.count; i++) {
+            disc_read(&disc_file[reading.file], disc_name[reading.file], (reading.page + i) * GFX_PAGE, reading.to[i], GFX_PAGE);
+        }
+        reading_done = 1;
+    }
+    return arg;
+}
+
+void lb_start(const JOB* job) {
+    reading = *job;
+    reading_done = 0;
+    ahead_pages += job->count;
+    sem_signal(&reading_go);
+}
+
+s32 lb_done(void) {
+    return reading_done;
+}
+
+void lb_wait(void) {
+    uint64_t t = timer_us_gettime64();
+    while (!reading_done) {
+        thd_pass();
+    }
+    disc_us += timer_us_gettime64() - t;
 }
 
 void plat_fighter(u32 group) {
@@ -429,6 +550,9 @@ static void read_controls(u16* io) {
 /* X Y L punches, A B R kicks; Start starts, both triggers and Start is a coin */
 static void read_controls(u16* io) {
     static const u8 lk[2] = { 0x08, 0x10 }, mk[2] = { 0x04, 0x20 };
+    /* Both triggers and Start: let go, they are a coin, a short pulse, because the game takes a switch held for 50 frames
+     * for a stuck one. Left or right meanwhile change the size of the picture, up or down the scanlines, and no coin. */
+    static u8 held[2], used[2], pulse[2], pad[2];
     u32 sys = 0, p[2] = { 0, 0 }, kicks = 0;
     s32 n;
     for (n = 0; n < 2; n++) {
@@ -441,8 +565,30 @@ static void read_controls(u16* io) {
         if (c->buttons & CONT_DPAD_DOWN || c->joyy > 48) p[n] |= 2;
         if (c->buttons & CONT_DPAD_LEFT || c->joyx < -48) p[n] |= 4;
         if (c->buttons & CONT_DPAD_RIGHT || c->joyx > 48) p[n] |= 8;
+        if (pulse[n]) {
+            pulse[n]--;
+            sys |= 0x100 << n;
+        }
+        if (c->buttons & CONT_START && (held[n] || (c->ltrig > 64 && c->rtrig > 64))) {
+            u32 now = p[n] & ~pad[n];
+            held[n] = 1;
+            if (now) {
+                size_now = (size_now + (now & 8 ? 1 : now & 4 ? SIZES - 1 : 0)) % SIZES;
+                scanlines ^= (now & 3) != 0;
+                used[n] = 1;
+                picture_size();
+            }
+            pad[n] = p[n];
+            p[n] = 0;
+            continue;
+        }
+        pad[n] = 15;
+        if (held[n]) {
+            pulse[n] = used[n] ? 0 : 6;
+            held[n] = used[n] = 0;
+        }
         if (c->buttons & CONT_START) {
-            sys |= (c->ltrig > 64 && c->rtrig > 64 ? 0x100 : 0x1000) << n;
+            sys |= 0x1000 << n;
         } else {
             if (c->buttons & CONT_X) p[n] |= 0x10;
             if (c->buttons & CONT_Y) p[n] |= 0x20;
@@ -464,10 +610,13 @@ static void read_controls(u16* io) {
 /* ---- the frame */
 
 void plat_vblank_wait(void) {
+    static u32 last;
     frame_us = timer_us_gettime64() - frame_start;
-#ifndef CHECK
-    vid_waitvbl();
-#endif
+    while ((u32)pvr_get_vbl_count() == last) {  /* the time left goes to the disc; a late frame does not wait again */
+        load_poll();
+        thd_pass();
+    }
+    last = pvr_get_vbl_count();
 }
 
 void plat_frame(void) {
@@ -483,28 +632,42 @@ void plat_frame(void) {
            sum16(hw_sprite_ram, sizeof(hw_sprite_ram)), sum16(hw_color_ram, sizeof(hw_color_ram)),
            sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)), sum16(hw_sound_reg, 0x202));
 #endif
+#ifdef LOG       /* the serial port is slow: a line costs a frame */
     if (hw_frame % 60 == 0) {
-        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u\n", hw_frame, G_No0, G_No1, G_No2,
-               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost);
+        printf("TIME frame %u G%d.%d.%d.%d at %u ms: game %u us average, %u us longest; draw %u average, %u longest; %u quads, tiles %u at most, lost %u; pages back %u; sound %u us, late %u, lost %u; heap %u\n", hw_frame, G_No0, G_No1, G_No2,
+               G_No3, (u32)timer_ms_gettime64(), frame_sum / 60, frame_max, draw_sum / 60, draw_max, video_stats.quads, tiles_max, video_stats.lost, video_stats.page_backs, sound_max, sound_stats.late, sound_stats.lost, mallinfo().arena);
         sound_max = 0;
         frame_sum = frame_max = draw_sum = draw_max = tiles_max = 0;
     }
+#endif
     video_draw();
+    load_poll();
     draw_us = timer_us_gettime64() - draw_start - wait_us;
     draw_sum += draw_us;
     draw_max = draw_us > draw_max ? draw_us : draw_max;
     tiles_max = video_stats.tiles > tiles_max ? video_stats.tiles : tiles_max;
-    if (disc_pages) {
-        printf("DISC frame %u: %u pages, %u ms\n", hw_frame, disc_pages, disc_us / 1000);
-        disc_pages = disc_us = 0;
+#ifdef LOG
+    if (disc_pages || disc_us > 1000) {
+        printf("DISC frame %u: %u pages, %u ms; ahead %u\n", hw_frame, disc_pages, disc_us / 1000, ahead_pages);
+        disc_pages = disc_us = ahead_pages = 0;
     }
+#endif
     read_controls((u16*)hw_io_reg);
+#ifdef LOG
+    {
+        static u16 was[3];
+        if (memcmp(was, hw_io_reg, 6)) {
+            memcpy(was, hw_io_reg, 6);
+            printf("PAD frame %u: %04x %04x %04x\n", hw_frame, was[0], was[1], was[2]);
+        }
+    }
+#endif
     frame_start = timer_us_gettime64();
 }
 
 int main(int argc, char** argv) {
     extern u8 end[];
-    vid_set_mode(DM_640x480, PM_RGB565);
+    video_mode();
     vid_clear(0, 0, 0);
     picture_init();
     video_init();
@@ -514,6 +677,7 @@ int main(int argc, char** argv) {
     /* the game's tasks have their own stacks, below this thread's: let KallistiOS's overflow check accept them */
     thd_get_current()->stack = (void*)0x8C010000;
     thd_get_current()->stack_size = 0x8D000000 - 0x8C010000;
+    thd_detach(thd_create(1, disc_thread, 0));
     hw_init();
     printf("BOOT tables ready\n");
     reset_entry();

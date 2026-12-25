@@ -1,13 +1,14 @@
 /*
  * HOST.C  the game on a Linux PC, without a screen: a test bench
  *
- *     game <frames> [-i script] [-d dir from to] [-g gfx.bin [-q] [-w dir] [-p dir step from to] [-s]] [-m prefix from to]
+ *     game <frames> [-i script] [-d dir from to] [-g gfx.bin [-q] [-w dir] [-a] [-p dir step from to] [-s]] [-m prefix from to]
  *
  * Prints one line per frame: the state numbers and a checksum of each video RAM taken as 16-bit words, so that a
  * big-endian and a little-endian build give the same text. -d writes the RAMs of a range of frames (big-endian words).
  * -i: lines "frame p1 p2 system p34" (hex but the frame, pressed bits set: the four input words), each valid until the next. -g: the graphics
  * SIMMs, so that colours and pictures work: -p writes a picture every step frames, -q also draws with
- * video.c and compares, -w also plays with
+ * video.c and compares, -a reads the disc ahead
+ * (load.c; needs -q and -w), -w also plays with
  * sound.c, compares and writes arcade.wav and aica.wav, -s says what each frame and transfer uses.
  */
 
@@ -25,13 +26,14 @@
 #include "soft.h"
 #include "video.h"
 #include "sound.h"
+#include "load.h"
 
 static u32 frames_wanted;
 static FILE* script;
 static u32 script_at[5] = { 0xFFFFFFFF };
 static const char* dump_dir;
 static u32 dump_from, dump_to;
-static s32 has_rom, stats, quads, sound;
+static s32 has_rom, stats, quads, sound, ahead;
 void sbench_open(const char* dir);
 void sbench_tick(void);
 void sbench_report(void);
@@ -171,6 +173,31 @@ void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
     }
 }
 
+/* the disc, as if it took a frame for each 32 KB */
+static JOB reading;
+static u32 ready_at, waited;
+
+void lb_start(const JOB* job) {
+    reading = *job;
+    ready_at = hw_frame + job->count;
+}
+
+s32 lb_done(void) {
+    return hw_frame >= ready_at;
+}
+
+void lb_wait(void) {
+    u32 i;
+    waited += hw_frame < ready_at;
+    for (i = 0; i < reading.count; i++) {
+        if (reading.file == FILE_GFX) {
+            vb_page_read(reading.page + i, 1, &reading.to[i]);
+        } else {
+            plat_cg_read((reading.page + i) * GFX_PAGE, reading.to[i], GFX_PAGE);
+        }
+    }
+}
+
 void plat_vblank_wait(void) {
 }
 
@@ -265,6 +292,9 @@ void plat_frame(void) {
     if (ram_prefix && hw_frame >= ram_from && hw_frame <= ram_to) {
         ram_dump();
     }
+    if (ahead) {
+        load_poll();
+    }
     if (hw_frame >= frames_wanted) {
         fflush(stdout);
         if (sound) {
@@ -311,6 +341,8 @@ int main(int argc, char** argv) {
             soft_open(argv[++i]);
             has_rom = 1;
             pic_to = ~0u;
+        } else if (!strcmp(argv[i], "-a")) {
+            ahead = 1;
         } else if (!strcmp(argv[i], "-w")) {
             sbench_open(argv[++i]);
             sound = 1;
