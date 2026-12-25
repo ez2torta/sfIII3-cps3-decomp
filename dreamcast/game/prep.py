@@ -131,6 +131,14 @@ sub("src/spr_pool.c", r"while \(rec->flag != 0\)", "while (rec != 0 && rec->flag
 sub("src/spgauge.c", r"(plw\[\w+\])\.sa->", r"HW_SA(\1.sa)->", 30)
 files["src/spgauge.c"] = '#include "hw.h"\n' + files["src/spgauge.c"]
 
+# the pattern table is not all in memory: kernel.c finds the entry, and reads the fighter's patterns if need be
+for name, count in (("aboutspr", 20), ("CMD_MAIN", 1)):
+    sub(f"src/{name}.c", r"cg_data_list\[((?:[^\[\]]|\[[^\]]*\])+)\]\.", r"cg_at(\1)->", count)
+text("src/aboutspr.c", "(CharGfxEntry*)cg_data_tbl;", "0;")
+text("include/work.h", "extern CharGfxEntry * cg_data_list;", "extern CharGfxEntry * cg_data_list;\nCharGfxEntry* cg_at(u32 id);")
+# and they may have moved since the work last changed pattern
+text("src/aboutspr.c", "    cached:\n", "    cached:\n    wk->spr.cells = (CHAR_CELL*)&set->chunk[set->count];\n")
+
 # collision before a player or an effect has its boxes
 for name, count in (("PLS02", 4), ("PLS01", 1)):
     sub(f"src/{name}.c", r"(\w+(?:->wu\.|->)h_hos)->", r"HW_NULL(\1, 0)->", count)

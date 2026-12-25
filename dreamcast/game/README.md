@@ -9,7 +9,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `kernel.c`, `hw.h` | task switch, interrupts, block allocators, EEPROM and the memory map, in C |
 | `dc.c` | the Dreamcast: KallistiOS, controls, text layer |
 | `host.c` | the same game on a PC without a screen, to check it |
-| `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip` |
+| `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
 | `tools/` | `mkin.py` random matches, `ramlayout.py` and `ramdiff.py` compare all variables of two builds |
 
 ## Build
@@ -19,6 +19,13 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 
 `CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script.
 The results contain ROM data: do not distribute them.
+
+## Memory
+
+Program, tables and work RAM take 11.1 MB of the 16; 5.6 MB are free for graphics. A fighter's patterns (6 to 17 pages
+of 32 KB) are read when the game first asks for one, normally between the selection and the match; `cg_at` in
+`kernel.c` does it, inside one frame of the game, so its logic does not notice. `CG_FRAMES` holds the two largest fighters.
+If a scene ever shows more than fit at once, the program stops with a message.
 
 ## How it is checked
 

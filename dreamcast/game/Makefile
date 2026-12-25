@@ -64,8 +64,9 @@ $(ELF): $(OBJ)/game.o $(filter-out %/kernel.o,$(PLAT))
 	$(KOS_SIZE) $@
 
 cdi: $(ELF)
+	mkdir -p $(OUT)/disc && cp $(OUT)/cgchar-le.bin $(OUT)/disc/CGCHAR.BIN
 	$(KOS_OBJCOPY) -R .stack -O binary $< $(ELF).bin        # mkdcdisc fails on this program's ELF
-	$(KOS_MKDCDISC) -b $(ELF).bin -o $(ELF).cdi -n SF3GAME -N
+	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -o $(ELF).cdi -n SF3GAME -N
 
 # CHECK=n: the check line of host.c every n frames on the serial port. SCRIPT=file: play an input script
 $(OBJ)/plat/dc.o: dc.c hw.h $(SCRIPT)
@@ -83,12 +84,12 @@ $(OBJ)/plat/kernel.o: kernel.c hw.h
 	$(CC) $(GAME_FLAGS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/host.o: host.c hw.h
-	$(CC) -std=gnu11 -w -O1 -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
+	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG)
 	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -c -o $@ $<
 
-$(OUT)/cg-%.bin: ../tools/mkcg.py
-	$(PY) $< $(REPO)/rom/sfiii3.zip $@ $*
+$(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
+	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)/cg-$*.bin $(OUT)/cgchar-$*.bin $*
 
 .PHONY: all prep cdi

@@ -87,6 +87,33 @@ static u32 sum16(const u8* ram, u32 bytes) {
 }
 #endif
 
+/* the fighters' patterns, from the disc; 32 KB at a time to a 32-byte aligned address, so without a copy in between */
+void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
+    static file_t file = FILEHND_INVALID;
+    static u32 last_frame, total;
+    uint64_t t = timer_us_gettime64();
+    s32 tries;
+    for (tries = 0; tries < 5; tries++) {
+        if (file == FILEHND_INVALID) {
+            file = fs_open("/cd/CGCHAR.BIN", O_RDONLY);
+        }
+        if (file != FILEHND_INVALID && fs_seek(file, ofs, SEEK_SET) == (off_t)ofs && fs_read(file, dst, bytes) == (ssize_t)bytes) {
+            if (last_frame != hw_frame) {
+                last_frame = hw_frame;
+                total = 0;
+            }
+            total += timer_us_gettime64() - t;
+            printf("DISC frame %u page %u, %u us so far in this frame\n", hw_frame, ofs / 0x8000, total);
+            return;
+        }
+        if (file != FILEHND_INVALID) {
+            fs_close(file);
+            file = FILEHND_INVALID;
+        }
+    }
+    plat_fatal("cannot read CGCHAR.BIN from the disc");
+}
+
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src) {
     dma_sum = mix(mix(mix(dma_sum, ctrl), dst), src);
     dma_count++;

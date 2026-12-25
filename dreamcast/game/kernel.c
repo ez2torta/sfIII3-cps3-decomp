@@ -400,18 +400,101 @@ void task_exit_to_system(void) {
     task_switch(&dead_sp, scheduler_sp);
 }
 
-/* the pattern table holds offsets from its own start until this (tools/mkcg.py) */
-void hw_init(void) {
-    CharGfxEntry* p = (CharGfxEntry*)cg_data_tbl;
-    CharGfxEntry* end = 0;
-    for (; end == 0 || p < end; p++) {
-        if (p->set) {
-            p->set = (CharGfxSet*)((u32)p->set + (u32)cg_data_tbl);
-            if (end == 0 || (u32)p->set < (u32)end) {
-                end = (CharGfxEntry*)p->set;
-            }
+/* ---- the pattern table (tools/mkcg.py): numbers from 9000 on stay in memory, a fighter's come from the disc when the
+   game first asks for one, all of them at once. The game's time stands still meanwhile, so nothing in it changes. */
+
+#define CG_GROUP 0x600
+#define CG_GROUPS 20
+#define CG_COMMON 0x9000
+#define CG_COMMON_END 0xE800
+#define CG_PAGE 0x8000
+#define CG_FRAMES 36            /* the two largest fighters take 33 */
+
+typedef struct {
+    u16 group_page[CG_GROUPS + 1];
+    u16 page_first[256];
+    u16 page_of[CG_GROUP * CG_GROUPS / 8];
+} CG_DIR;
+
+#define cg_dir ((const CG_DIR*)cg_data)
+#define cg_common ((CharGfxEntry*)(cg_data + ((sizeof(CG_DIR) + 31) & ~31)))
+extern u8 cg_data[];
+static u8 cg_frame[CG_FRAMES][CG_PAGE] ALIGN(32);
+static u16 cg_frame_page[CG_FRAMES];                /* the page it holds + 1 */
+static u8 cg_page_frame[256];                       /* the frame a page is in + 1 */
+static u32 cg_group_used[CG_GROUPS];                /* hw_frame + 1 when the group was last asked for */
+
+static void cg_relocate(CharGfxEntry* table, u32 count) {
+    u32 i;
+    for (i = 0; i < count; i++) {
+        if (table[i].set) {
+            table[i].set = (CharGfxSet*)((u32)table[i].set + (u32)table);
         }
     }
+}
+
+static s32 cg_page_group(u32 page) {
+    return cg_dir->page_first[page] / CG_GROUP;
+}
+
+/* a free frame, or one of the fighter not seen for longest */
+static s32 cg_find_frame(void) {
+    u32 oldest = 0xFFFFFFFF;
+    s32 best = -1;
+    s32 i;
+    for (i = 0; i < CG_FRAMES; i++) {
+        u32 used;
+        if (cg_frame_page[i] == 0) {
+            return i;
+        }
+        used = cg_group_used[cg_page_group(cg_frame_page[i] - 1)];
+        if (used < oldest) {
+            oldest = used;
+            best = i;
+        }
+    }
+    if (oldest + 1 > hw_frame) {
+        plat_fatal("too many fighters on screen for CG_FRAMES");
+    }
+    cg_page_frame[cg_frame_page[best] - 1] = 0;
+    return best;
+}
+
+static void cg_load_group(s32 group) {
+    u32 page;
+    for (page = cg_dir->group_page[group]; page < cg_dir->group_page[group + 1]; page++) {
+        if (cg_page_frame[page] == 0) {
+            s32 f = cg_find_frame();
+            u32 first = cg_dir->page_first[page];
+            u32 end = page + 1 < cg_dir->group_page[group + 1] ? cg_dir->page_first[page + 1] : (group + 1) * CG_GROUP;
+            plat_cg_read(page * CG_PAGE, cg_frame[f], CG_PAGE);
+            cg_relocate((CharGfxEntry*)cg_frame[f], end - first);
+            cg_frame_page[f] = page + 1;
+            cg_page_frame[page] = f + 1;
+        }
+    }
+}
+
+CharGfxEntry* cg_at(u32 id) {
+    static CharGfxEntry none;
+    u32 page;
+    id &= 0xFFFF;
+    if (id >= CG_COMMON) {
+        return id < CG_COMMON_END ? &cg_common[id - CG_COMMON] : &none;
+    }
+    if (id >= CG_GROUP * CG_GROUPS) {
+        return &none;
+    }
+    cg_group_used[id / CG_GROUP] = hw_frame + 1;
+    page = cg_dir->page_of[id / 8];
+    if (cg_page_frame[page] == 0) {
+        cg_load_group(id / CG_GROUP);
+    }
+    return (CharGfxEntry*)cg_frame[cg_page_frame[page] - 1] + (id - cg_dir->page_first[page]);
+}
+
+void hw_init(void) {
+    cg_relocate(cg_common, CG_COMMON_END - CG_COMMON);
 }
 
 void main_thunk(void) {

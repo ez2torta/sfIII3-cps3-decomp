@@ -124,6 +124,21 @@ void __ubsan_handle_out_of_bounds(BOUNDS* at, u32 index) {
     }
 }
 
+static const char* cg_file;
+void plat_cg_read(u32 ofs, void* dst, u32 bytes) {
+    static FILE* f;
+    if (!f && !(f = fopen(cg_file, "rb"))) {
+        plat_fatal("no cgchar file next to the program");
+    }
+    fseek(f, ofs, SEEK_SET);
+    if (fread(dst, 1, bytes, f) != bytes) {
+        plat_fatal("cgchar file too short");
+    }
+    if (getenv("CGLOG")) {
+        fprintf(stderr, "CG frame %u page %u\n", hw_frame, ofs / 0x8000);
+    }
+}
+
 void plat_vblank_wait(void) {
 }
 
@@ -151,14 +166,12 @@ void plat_color_dma(u32 src, u32 dst, u32 count, u32 fade) {
 static const char* ram_prefix;
 static u32 ram_from, ram_to;
 static void ram_dump(void) {
-    extern char __data_start[], _end[], cg_data_end[], cg_data_tbl_start[] __asm__("cg_data_tbl");
+    extern char __data_start[], _end[];
     char name[300];
     FILE* f;
     snprintf(name, sizeof(name), "%s%05u.ram", ram_prefix, hw_frame);
     f = fopen(name, "wb");
-    fwrite(__data_start, 1, cg_data_tbl_start - __data_start, f);
-    fseek(f, cg_data_end - __data_start, SEEK_SET);         /* 6.7 MB that never change */
-    fwrite(cg_data_end, 1, _end - cg_data_end, f);
+    fwrite(__data_start, 1, _end - __data_start, f);
     fclose(f);
 }
 
@@ -204,6 +217,10 @@ void plat_frame(void) {
 
 int main(int argc, char** argv) {
     int i;
+    static char path[300];
+    snprintf(path, sizeof(path) - 20, "%s", argv[0]);
+    strcpy(strrchr(path, '/') + 1, CGCHAR);
+    cg_file = path;
     frames_wanted = argc > 1 ? atoi(argv[1]) : 600;
     for (i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "-m")) {
