@@ -15,6 +15,7 @@
 #include "hw.h"
 #include "load.h"
 #include "sound.h"
+#include "video.h"
 
 enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
        SCENES = SCENE_ENDING + 21 };
@@ -106,17 +107,19 @@ static void plan_demo(void) {
     }
 }
 
+static u32 over;         /* the match has been decided */
+
 static void plan_game(void) {
     switch (G_No1) {
     case G1_FIGHT:
+        add(SCENE_FIGHT);
+        add_stage(bg_w.stage);
+        add_fighter(My_char[0]);
+        add_fighter(My_char[1]);
         if (PL_Wins[0] <= Battle_Round[Play_Type & 1] && PL_Wins[1] <= Battle_Round[Play_Type & 1]) {
-            /* the fighters first, or what comes next would take the place of what they have not used for a while */
-            add_fighter(My_char[0]);
-            add_fighter(My_char[1]);
-            add(SCENE_FIGHT);
-            add_stage(bg_w.stage);
             break;
         }
+        over = 1;       /* they are still there: what comes next has only the room that is left */
         if (Play_Type == PLAY_VS_CPU && VS_Index[WINNER] > 9) {     /* the match is over; Check_Ending_Sub */
             if (My_char[WINNER] <= 20) {
                 add(SCENE_ENDING + My_char[WINNER]);
@@ -156,6 +159,19 @@ static void plan_game(void) {
     }
 }
 
+static void plan_video(void) {
+    u32 i;
+    video_plan();
+    for (i = 0; i < PLAN && plan[i]; i++) {
+        u32 what = plan[i] - 1;
+        if (what >= FIGHTER) {
+            video_plan_fighter(what - FIGHTER);
+        } else {
+            video_plan_pages(scenes[what].pages, WORTHS - 1);
+        }
+    }
+}
+
 /* the fighters and the music of the match that is coming, if there is one */
 static void plan_sound(void) {
     u8 groups[PLAN];
@@ -179,7 +195,7 @@ static void plan_sound(void) {
 
 static void plan_make(void) {
     u32 i, changed = 0;
-    planned = 0;
+    planned = over = 0;
     if (G_No0 == G0_GAME) {
         plan_game();
     } else {
@@ -195,22 +211,33 @@ static void plan_make(void) {
     if (changed) {
         budget = 250;
         rest = 0;
-        plan_sound();
+        if (!over) {
+            plan_sound();
+        }
+        plan_video();
     }
 }
 
-static s32 plan_job(void) {
-    u32 i, n;
+/* what is used most of everything first, and last what the fighters hardly ever show: two large ones do not fit whole */
+static s32 plan_job(u32 least) {
+    u32 i, n, w;
     video_pass();
     for (i = 0; i < PLAN && plan[i]; i++) {
         n = plan[i] - 1;
         if (n >= FIGHTER) {
             n -= FIGHTER;
-            if (cg_ahead(n, &job) || video_ahead(n, &job) || sound_ahead(n, &job)) {
+            if (cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
         } else if (video_pages_ahead(scenes[n].pages, &job) || sound_codes_ahead(scenes[n].codes, &job)) {
             return 1;
+        }
+    }
+    for (w = WORTHS - 2; w >= least; w--) {
+        for (i = 0; i < PLAN && plan[i]; i++) {
+            if (plan[i] > FIGHTER && video_ahead(plan[i] - 1 - FIGHTER, w, &job)) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -272,7 +299,8 @@ s32 load_gate(void) {
         plan[i] = 0;                    /* the next plan_make puts them back */
     }
     sound_yield(needs == PLAN);         /* a whole scene; into a menu, what sounds goes on */
-    for (i = 0; i < 250 && (sound_missing(&job) || plan_job()); i++) {
+    /* what no match has shown yet can come later */
+    for (i = 0; i < 250 && (sound_missing(&job) || plan_job(2)); i++) {
         if (i == 0) {
             sound_hush();
         }
@@ -284,7 +312,8 @@ s32 load_gate(void) {
     }
     sound_yield(0);
     if (needs == PLAN) {
-        budget = 0;     /* What did not fit now would throw out what the scene is using. */
+        budget = 30;    /* not without end: what does not fit would throw out what the scene is using */
+        rest = hw_frame + 240;      /* and not while the scene is being set up */
     }
     return waited;
 }
@@ -301,10 +330,10 @@ void load_poll(void) {
         frame = hw_frame;
         plan_make();
     }
-    if (sound_missing(&job)) {
+    if (video_missing(&job) || sound_missing(&job)) {
         busy = 1;
     } else if (budget > 0 && hw_frame >= rest) {
-        busy = plan_job();
+        busy = plan_job(1);
         if (busy) {
             budget--;
         } else {

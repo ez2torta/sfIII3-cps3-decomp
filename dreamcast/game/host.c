@@ -344,7 +344,7 @@ s32 plat_late(s32 task) {
     return 0;
 }
 
-static u32 bad_count;
+static u32 bad_count, frozen;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
     alarm(5);        /* a frame that never ends */
@@ -369,7 +369,17 @@ void plat_frame(void) {
             u32 any, far;
             char bad[300];
             u32 loads = video_stats.page_loads, backs = video_stats.page_backs, scanned = video_stats.scanned;
-            video_draw();
+            while (!video_draw()) {
+                if (quads != 1) {       /* as on the console: the picture before stays */
+                    frozen++;
+                    if (getenv("PGLOG")) {
+                        fprintf(stderr, "FROZEN %u G%d.%d.%d char %d %d\n", hw_frame, G_No0, G_No1, G_No2, My_char[0], My_char[1]);
+                    }
+                    break;
+                }
+                load_wait();
+                load_poll();
+            }
             snprintf(bad, sizeof(bad), "%s/%05u-bad.ppm", pic_dir, hw_frame);
             if (quads == 1) {
                 vbench_compare(soft_out, &any, &far, 0);

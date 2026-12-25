@@ -8,17 +8,20 @@
 
 #define GFX_PAGE    0x8000          /* the compressed graphics are read from the disc in pages of this size */
 #define GFX_PAGES   2048
+#define WORTHS      4               /* how much each page is wanted in memory: 3 the most, 0 not in the plan */
 #ifndef GFX_FRAMES
 #define GFX_FRAMES  141             /* pages in memory at once */
 #endif
 
 #ifndef GFX_SPARE
-#define GFX_SPARE   48              /* and more of them in video memory, to copy back when needed */
+#define GFX_SPARE   97              /* and more of them in video memory, to copy back when needed */
 #endif
 
 /* An atlas is a 256x256 picture of 256 tiles of 16x16, with 256 colours of its own: four palettes of 64.
    Tile n of an atlas is at the position whose bits are n's, taken in turn (the PowerVR's order), y first. */
-#define ATLASES     64
+#ifndef ATLASES
+#define ATLASES     40
+#endif
 #define PAL_SHADOW  2048            /* not a palette: the tile multiplies what is under it by its colours, 31 being 1 */
 
 enum { FLIP_X = 1, FLIP_Y = 2 };
@@ -27,7 +30,7 @@ void video_init(void);
 void video_chr_dma(u32 ctrl, u32 dst, u32 src);
 void video_color_dma(u32 src, u32 dst, u32 count, u32 fade);
 void video_preload(u32 first, u32 count);       /* pages to have in memory before they are needed */
-void video_fighter(u32 group);                  /* a fighter's graphics, and those that every match uses */
+void video_fighter(u32 group);                  /* the most used graphics of a fighter, and those of every match */
 u8* video_lend(u32 pages);                      /* the last pages of that memory for another use, from now on; 0: all back */
 s32 video_draw(void);                           /* the frame, from hw.h's memories; 0 if left for the next */
 s32 video_idle(void);                           /* a little work ahead (0.5 ms); 0 if there is none */

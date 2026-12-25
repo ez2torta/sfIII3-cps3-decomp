@@ -13,7 +13,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
 | `sound.c` | the sound chip's voices on the AICA |
-| `load.c`, `scenes.h`, `../tools/mkscenes.py` | reading the disc ahead of time |
+| `load.c`, `scenes.h`, `fighters.h`, `../tools/mkscenes.py`, `../tools/mkfighters.py` | reading the disc ahead of time |
 | `force.c` | short cuts to the bonus stages and the endings, for the tests |
 | `sbench.c` | the reference sound, and a simulation of the AICA |
 | `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
@@ -106,9 +106,12 @@ third number of `FORCE` choose the stage.
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 141 graphics pages fit in main RAM and 48 more
-in video RAM. The largest pairs (Gouki and Urien) need more than that and will read the disc during the match.
-Main RAM is nearly full: about 0.5 MB is left.
+read by 32 KB pages, the fighters' between the selection and the match. 141 graphics pages fit in main RAM and 97 more
+in video RAM, next to 40 atlases of unpacked tiles (with 32 none was missed in the tests; with 64 the pages of two large fighters did not fit).
+`fighters.h`, made by `../tools/mkfighters.py`, has each fighter's pages by how often matches use them: the most used are
+read first and thrown out last, and those that no trace has shown are read after the fight has begun. A page that is
+missing when a frame needs it is asked for, and the screen keeps the frame before until it comes: the game goes on.
+Main RAM is nearly full.
 
 ## How it is checked
 

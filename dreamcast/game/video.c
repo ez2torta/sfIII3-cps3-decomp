@@ -33,10 +33,24 @@ static u32 spare_used[GFX_SPARE];
 
 static s32 frames = GFX_FRAMES; /* without those lent */
 
-static s32 frame_oldest(void) {
+/* When a match does not fit, what is loaded and not used yet must not be the first to go: the oldest page is the one
+   whose time without use, divided by this for the worth of the page, is the longest. */
+static u8 page_worth[GFX_PAGES];        /* 0: only passing by; 1: a fighter's that is hardly ever shown ... WORTHS - 1 */
+static const u8 worth_shift[WORTHS] = { 0, 1, 3, 5 };
+#define COMING 0xFFFFFFFF
+
+static u32 page_age(u32 page, u32 used) {
+    u32 age = page_tick - used;
+    return used == COMING ? 0 : page == NONE ? COMING : age < 256 ? 1 : (age >> worth_shift[page_worth[page]]) + 1;
+}
+
+static s32 oldest(const u16* page, const u32* used, s32 count) {
     s32 i, f = 0;
-    for (i = 1; i < frames; i++) {
-        if (frame_used[i] < frame_used[f]) {
+    u32 age, most = 0;
+    for (i = 0; i < count; i++) {
+        age = page_age(page[i], used[i]);
+        if (age > most) {
+            most = age;
             f = i;
         }
     }
@@ -45,13 +59,9 @@ static s32 frame_oldest(void) {
 
 /* a frame for a page: what it had goes to the oldest place of the spare memory */
 static s32 frame_take(u32 page) {
-    s32 f = frame_oldest(), i, s = 0;
+    s32 f = oldest(frame_page, frame_used, frames), s;
     if (frame_page[f] != NONE) {
-        for (i = 1; i < GFX_SPARE; i++) {
-            if (spare_used[i] < spare_used[s]) {
-                s = i;
-            }
-        }
+        s = oldest(spare_page, spare_used, GFX_SPARE);
         spare_page[s] = frame_page[f];
         spare_used[s] = frame_used[f];
         vb_spare_put(s, frame_mem[f]);
@@ -104,12 +114,12 @@ static const u8* page_get(u32 page) {
         plat_fatal("graphics past the end of the ROM");
     }
     if (page_frame[page] == NONE) {
-        load_wait();                /* it may be the one on its way */
-    }
-    if (page_frame[page] == NONE) {
         s32 s = spare_find(page);
         if (s < 0) {
-            pages_load(page, 1);
+            load_wait();            /* it may be the one on its way */
+            if (page_frame[page] == NONE) {
+                pages_load(page, 1);
+            }
         } else {
             static u8 swap[GFX_PAGE] ALIGN(32);
             s32 f, i;
@@ -151,21 +161,18 @@ void video_preload(u32 first, u32 count) {
     }
 }
 
-/* where each fighter's graphics are: first page and how many (Gouki without Shin Gouki's) */
-static const u16 fighter_pages[20][2] = {
-    { 652, 77 }, { 1204, 65 }, { 512, 43 },  { 343, 54 },  { 768, 54 }, { 886, 75 },  { 256, 87 },  { 1280, 58 }, { 1338, 38 }, { 1156, 48 },
-    { 343, 79 }, { 512, 57 },  { 512, 73 },  { 652, 112 }, { 512, 106 }, { 960, 61 }, { 822, 64 },  { 1024, 87 }, { 423, 62 },  { 1112, 44 },
-};
+/* where each fighter's graphics are: for each worth, from the pages most used to the least, first, count, ..., 0 */
+#include "fighters.h"
 /* what most matches use: hit marks, dust, shadows, gauges, names */
-static const u16 common_pages[][2] = { { 1376, 1 }, { 1394, 1 }, { 1397, 3 }, { 1421, 4 }, { 1430, 2 }, { 1433, 4 }, { 1485, 2 }, { 1959, 3 } };
+static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1421, 4, 1430, 2, 1433, 4, 1485, 2, 1959, 3, 0 };
 
 void video_fighter(u32 group) {
-    u32 i;
-    for (i = 0; i < sizeof(common_pages) / sizeof(common_pages[0]); i++) {
-        video_preload(common_pages[i][0], common_pages[i][1]);
+    const u16* p;
+    for (p = common_pages; p[0]; p += 2) {
+        video_preload(p[0], p[1]);
     }
-    if (group < 20) {
-        video_preload(fighter_pages[group][0], fighter_pages[group][1]);
+    for (p = fighter_pages[group][0]; p[0]; p += 2) {
+        video_preload(p[0], p[1]);
     }
 }
 
@@ -187,6 +194,25 @@ static void pages_arrived(void) {
 static u32 pass_tick;
 void video_pass(void) {
     pass_tick = page_tick;
+}
+
+static s32 pages_read(u32 first, u32 count, JOB* job) {
+    u32 i;
+    for (i = 0; i < count; i++) {
+        s32 f = frame_take(first + i);
+        page_frame[first + i] = NONE;
+        frame_page[f] = NONE;
+        frame_used[f] = COMING;
+        coming_frame[i] = f;
+        job->to[i] = frame_mem[f];
+    }
+    coming_page = first;
+    coming_count = count;
+    job->file = FILE_GFX;
+    job->page = first;
+    job->count = count;
+    job->arrived = pages_arrived;
+    return 1;
 }
 
 static s32 pages_ahead(u32 first, u32 count, JOB* job) {
@@ -215,21 +241,7 @@ static s32 pages_ahead(u32 first, u32 count, JOB* job) {
             return 0;
         }
     }
-    coming_page = first;
-    coming_count = i;
-    for (i = 0; i < coming_count; i++) {
-        s32 f = frame_take(first + i);
-        page_frame[first + i] = NONE;
-        frame_page[f] = NONE;
-        frame_used[f] = 0xFFFFFFFF;
-        coming_frame[i] = f;
-        job->to[i] = frame_mem[f];
-    }
-    job->file = FILE_GFX;
-    job->page = first;
-    job->count = coming_count;
-    job->arrived = pages_arrived;
-    return 1;
+    return pages_read(first, i, job);
 }
 
 s32 video_pages_ahead(const u16* runs, JOB* job) {
@@ -241,14 +253,67 @@ s32 video_pages_ahead(const u16* runs, JOB* job) {
     return 0;
 }
 
-s32 video_ahead(u32 group, JOB* job) {
+s32 video_ahead(u32 group, u32 worth, JOB* job) {
+    return worth == WORTHS - 1 && video_pages_ahead(common_pages, job) || video_pages_ahead(fighter_pages[group][WORTHS - 1 - worth], job);
+}
+
+/* another plan: what its pages are worth */
+void video_plan(void) {
     u32 i;
-    for (i = 0; i < sizeof(common_pages) / sizeof(common_pages[0]); i++) {
-        if (pages_ahead(common_pages[i][0], common_pages[i][1], job)) {
-            return 1;
+    for (i = 0; i < GFX_PAGES; i++) {
+        page_worth[i] = 0;
+    }
+}
+
+void video_plan_pages(const u16* runs, u32 worth) {
+    u32 i;
+    for (; runs[0]; runs += 2) {
+        for (i = 0; i < runs[1]; i++) {
+            if (page_worth[runs[0] + i] < worth) {
+                page_worth[runs[0] + i] = worth;
+            }
         }
     }
-    return pages_ahead(fighter_pages[group][0], fighter_pages[group][1], job);
+}
+
+void video_plan_fighter(u32 group) {
+    u32 i;
+    video_plan_pages(common_pages, WORTHS - 1);
+    for (i = 0; i < WORTHS - 1; i++) {
+        video_plan_pages(fighter_pages[group][i], WORTHS - 1 - i);
+    }
+}
+
+/* What a tile needs is not there: it is asked for, and until it comes the screen keeps the frame before. The game and
+   its music go on meanwhile, as when there is no time to unpack. */
+static u16 want[16];
+static u32 wants, missing;
+
+static s32 page_here(u32 page) {
+    u32 i;
+    if (page >= GFX_PAGES || page_frame[page] != NONE || spare_find(page) >= 0) {
+        return 1;
+    }
+    for (i = 0; i < wants && want[i] != page; i++) {
+    }
+    if (i == wants && wants < sizeof(want) / sizeof(want[0])) {
+        want[wants++] = page;
+    }
+    missing = 1;
+    return 0;
+}
+
+s32 video_missing(JOB* job) {
+    while (wants) {
+        u32 page = want[--wants];
+        if (page_frame[page] == NONE && spare_find(page) < 0) {
+#ifdef TRACE
+            plat_trace('M', page);
+#endif
+            return pages_read(page, 1, job);
+        }
+    }
+    return 0;
 }
 
 /* ---- what each tile of character RAM holds */
@@ -524,6 +589,9 @@ static const u8* tile_pixels(u32 tile) {
             if (preparing && (unready || (unready = plat_time_up()))) {
                 return 0;
             }
+            if (preparing && !(page_here(from->src / GFX_PAGE) && page_here(s->dict / GFX_PAGE))) {
+                return 0;
+            }
             r = *from;
             unpack(&r, s->dict, 0, 4096);
             r.owner = id;
@@ -536,6 +604,10 @@ static const u8* tile_pixels(u32 tile) {
         r = begin;
     }
     n = s->count - first < 16 ? s->count - first : 16;
+    /* and the page after, if it goes on there as graphics usually shrink */
+    if (preparing && !(page_here(r.src / GFX_PAGE) & page_here(s->dict / GFX_PAGE) & page_here((r.src + n * 64) / GFX_PAGE))) {
+        return 0;
+    }
     unpack(&r, s->dict, block_mem[old], n * 256);
     video_stats.unpacked += n;
     block[old].id = id;
@@ -940,10 +1012,10 @@ s32 video_draw(void) {
     view_w = (384 * zx + 32) >> 6;
     view_h = (224 * zy + 32) >> 6;
     preparing = 1;
-    unready = 0;
+    unready = missing = 0;
     draw_list();
     preparing = 0;
-    if (unready && again < 12) {
+    if ((unready || missing) && again < 12) {
         again++;
         return 0;
     }
