@@ -1,0 +1,429 @@
+/*
+ * KERNEL.C  the parts of the game that were SH-2 assembler or CPS3 hardware
+ *
+ * tasksw.src (task switch), intr.src (vertical blank and DMA interrupts), simmram.src and simmram_10.src (block
+ * allocators), sh2_sub.src, fixed_addr.src, the serial EEPROM and the start of the video DMAs.
+ *
+ * Interrupts are taken when the game lowers the interrupt mask, not at any instruction: the vertical blank comes
+ * once a whole pass of the scheduler has found nothing to run. A run is then the same on every machine.
+ */
+
+#include "structs.h"
+#include "work.h"
+#include "romdata.h"
+#include "extern.h"
+#include "hw.h"
+
+/* ---- memory map */
+
+#define ASM_STR(s) #s
+#define ASM_STR2(s) ASM_STR(s)
+#define ASM_NAME(n) ASM_STR2(__USER_LABEL_PREFIX__) n
+#define ALIGN(n) __attribute__((aligned(n)))
+u8 hw_sprite_ram[0x80000] ALIGN(4096);
+u8 hw_color_ram[0x40000] ALIGN(32);
+u8 hw_video_reg[0x100] ALIGN(32);
+u8 hw_sound_reg[0x220] ALIGN(32);
+u8 hw_io_reg[0x10] ALIGN(32) = { [0 ... 15] = 0xFF };       /* a pressed switch reads 0 */
+u8 hw_ext_sw[0x210] ALIGN(32) = { [0 ... 0x20F] = 0xFF };
+u8 hw_ss_ram[0x10000] ALIGN(32);
+u8 hw_ss_reg[0x30] ALIGN(32);
+u8 hw_misc[0x20] ALIGN(32);
+u16 hw_dma_status;
+
+/* The CPU writes CHARACTER RAM in two places: the blank slot (sys_config_3.c) and the DMA request list (dma_que.c),
+   both in slots 1 to 3. The rest is the video DMA's, which the platform keeps in its own form. */
+static u8 character_ram[0x4000] ALIGN(32);
+
+u32 hw_character_ram(void) {
+    return (u32)character_ram;
+}
+
+#define VREG(ofs) (*(volatile u16*)(hw_video_reg + (ofs)))
+
+/* the settings the BIOS leaves for the game: region 1 (Japan), no CD */
+u8 bios_region_code = 0x01;
+u8 bios_cd_flags = 0x0B;
+u8 bios_area_code = 0;
+
+/* The start of the BIOS, the SH-2 vector table, which the game reads through null table pointers (HW_NULL). */
+static const u16 bios_start[16] = {
+    0x0000, 0x0400, 0x0208, 0x0000, 0x0000, 0x0400, 0x0208, 0x0000, 0x0000, 0x0000, 0x0000, 0x0400, 0x0000, 0x1F84, 0x0000, 0x0400,
+};
+
+const void* hw_null(u32 ofs) {
+    if (ofs + 16 > sizeof(bios_start)) {
+        plat_warn("null table read past the known BIOS words", ofs);
+        ofs = 0;
+    }
+    return (const u8*)bios_start + ofs;
+}
+
+/* The same bytes laid out as a SA_WORK, in this machine's byte order: ok is 4, not -1, and store is 0x400. */
+const SA_WORK bios_as_sa __asm__(ASM_NAME("hw_null_sa")) = {
+    .nmsa_g_ix = 0x04, .exs2_g_ix = 0x02, .nmsa_a_ix = 0x08, .ok = 0x04, .ex = 0x02, .dtm_mul = 0x08, .gauge_len = 0x0400,
+    .gauge.i = 0x1F84, .dtm = 0x0400, .store = 0x0400, .ex4th_full = 0x1F, .ex4th_exec = 0x9C, .bacckup_g_h = 0x1FB4,
+};
+
+u32 hw_frame;
+
+/* ---- sh2_sub.src */
+
+char* hw_strcpy(char* dst, const char* src) {
+    char* d = dst;
+    while ((*d++ = *src++) != 0) {
+    }
+    return dst;
+}
+
+void delay_cycles(s32 n) {
+}
+
+volatile u32* dma0_transfer_wait(u32 src, u32 dst, u32 count, u32 size) {
+    __builtin_memcpy((void*)dst, (void*)src, count << size);
+    return 0;
+}
+
+/* ---- the serial EEPROM: 64 words, blank at the start, so the game writes its default settings */
+
+static u16 eeprom[64];
+
+s8 eeprom_read(s16 n, volatile u16* rom, u16* buf) {
+    s32 i;
+    for (i = 0; i < n; i++) {
+        buf[i] = eeprom[((u32)rom / 2 + i) & 63];
+    }
+    return 0;
+}
+
+s8 eeprom_write(n, dst, src)
+s16 n;
+u16* dst;
+u16* src;
+{
+    s32 i;
+    for (i = 0; i < n; i++) {
+        eeprom[((u32)dst / 2 + i) & 63] = src[i];
+    }
+    return 0;
+}
+
+/* ---- simmram.src, simmram_10.src: link[] is a chain of byte offsets, owner[] is { kind, count } for each block */
+
+#define LINK(ofs) (*(s16*)((u8*)link + (ofs)))
+
+static void pool_init(s16* link, s16* owner, s16* used, s32 end) {
+    s32 i;
+    for (i = 0; i < end / 2; i++) {
+        link[i] = i * 2 + 2;
+        owner[i * 2] = owner[i * 2 + 1] = 0;
+    }
+    for (i = 0; i < 64; i++) {
+        used[i] = 0;
+    }
+}
+
+/* count blocks on end; page: the run starts on a multiple of it (offset 2, or 0x42 for 64) */
+static s32 pool_alloc(s16* link, s16* owner, s16* used, s32 end, s32 count, s32 kind, u32 first, u32 step, u32 limit) {
+    s32 at = 0;
+    s32 prev;
+    s32 start;
+    s32 n;
+    for (;;) {
+        prev = at;
+        start = LINK(prev);
+        if (start == end) {
+            return 0;
+        }
+        if (step) {
+            if ((u32)start > first) {
+                first += step;
+                if (first > limit) {
+                    return 0;
+                }
+                at = prev;
+                continue;
+            }
+            if ((u32)start != first) {
+                at = start;
+                continue;
+            }
+        }
+        at = start;
+        n = count;
+        for (;;) {
+            if (--n == 0) {
+                LINK(prev) = LINK(at);
+                owner[start] = kind;
+                owner[start + 1] = count;
+                used[kind] += count;
+                return start >> 1;
+            }
+            if (at == end - 2) {
+                return 0;
+            }
+            if (LINK(at) - 2 != at) {
+                break;
+            }
+            at += 2;
+        }
+    }
+}
+
+/* sprite_list_clear frees slots from before the pool was set up again: a count of 0, which leaves the chain as it is */
+static void pool_free(s16* link, s16* owner, s16* used, s32 slot) {
+    s32 ofs = slot << 1;
+    s32 prev;
+    s32 next = 0;
+    s32 kind;
+    s32 count;
+    if (slot <= 0) {
+        plat_fatal("simmram: freeing slot 0");
+        return;
+    }
+    do {
+        prev = next;
+        next = LINK(prev);
+    } while (ofs > next);
+    LINK(prev) = ofs;
+    kind = (u16)owner[ofs];
+    count = (u16)owner[ofs + 1];
+    owner[ofs] = owner[ofs + 1] = 0;
+    LINK(ofs + count * 2 - 2) = next;
+    used[kind] -= count;
+}
+
+static s32 pool_purge(s16* link, s16* owner, s16* used, s32 kind) {
+    s32 slot;
+    s32 freed = 0;
+    for (slot = 0; used[kind] != 0; slot++) {
+        if (owner[slot * 2 + 1] != 0 && owner[slot * 2] == kind) {
+            freed = 1;
+            pool_free(link, owner, used, slot);
+        }
+    }
+    return freed;
+}
+
+s16 simm40_owner[3970];
+s16 simm40_link[1986];
+s16 simm40_used[64];
+s16 simm10_owner[4098];
+s16 simm10_link[2050];
+s16 simm10_used[64];
+
+u32 simmram_freelist_init(void) {
+    pool_init(simm40_link, simm40_owner, simm40_used, 0xF82);
+    return 0;
+}
+
+s16 simmram_block_alloc_40(s32 blocks, s32 kind) {
+    return pool_alloc(simm40_link, simm40_owner, simm40_used, 0xF82, blocks, kind, 0, 0, 0);
+}
+
+u32 simmram_big_page_alloc_40(s32 kind) {
+    return pool_alloc(simm40_link, simm40_owner, simm40_used, 0xF82, 64, kind, 0x42, 0x80, 0xEC2);
+}
+
+u32 simmram_small_page_alloc_40(s32 kind) {
+    return pool_alloc(simm40_link, simm40_owner, simm40_used, 0xF82, 16, kind, 0x02, 0x20, 0xF62);
+}
+
+void simmram_block_free_40(s32 blk) {
+    pool_free(simm40_link, simm40_owner, simm40_used, blk);
+}
+
+s32 simmram_purge_by_owner_40(s32 kind) {
+    return pool_purge(simm40_link, simm40_owner, simm40_used, kind);
+}
+
+u32 simmram_freelist_init_10(void) {
+    pool_init(simm10_link, simm10_owner, simm10_used, 0x1002);
+    return 0;
+}
+
+s32 simmram_block_alloc_10(s32 blocks, s32 kind) {
+    return pool_alloc(simm10_link, simm10_owner, simm10_used, 0x1002, blocks, kind, 0, 0, 0);
+}
+
+void simmram_block_free_10(s16 blk) {
+    pool_free(simm10_link, simm10_owner, simm10_used, blk);
+}
+
+s32 simmram_purge_by_owner_10(s32 kind) {
+    return pool_purge(simm10_link, simm10_owner, simm10_used, kind);
+}
+
+/* ---- intr.src */
+
+static s32 imask = 15;
+static s32 in_interrupt;
+
+/* the DMA a register write has started: done at once, then its interrupt sends the next one in the queue */
+static void video_dma_run(void) {
+    CHR_DMA* p;
+    u32 len;
+    for (;;) {
+        if (VREG(0x98) & 0x40) {
+            VREG(0x98) &= ~0x40;
+            p = (CHR_DMA*)(hw_character_ram() + (chr_dma_list_ofs & 0xFFFFF));
+            for (; !(p->ctrl & 0x01000000); p++) {
+                plat_chr_dma(p->ctrl, p->dst, p->src);
+            }
+        } else if (VREG(0xAE) & 2) {
+            len = (u32)(VREG(0xAE) & 1) << 16 | VREG(0xAC);
+            VREG(0xAE) = 0;
+            plat_color_dma((u32)VREG(0xA0) << 16 | VREG(0xA2), (u32)VREG(0xA4) << 16 | VREG(0xA6), len,
+                           (u32)VREG(0xA8) << 16 | VREG(0xAA));
+        } else {
+            return;
+        }
+        dma_queue_drain_wait();
+    }
+}
+
+static void vblank_interrupt(void) {
+    BGW* bgw;
+
+    vsync_flag = 1;
+    system_timer++;
+    frt_tick_count = 0;
+    dma_queue_drain_try();
+    Irl_Family();
+    *(u16*)(IO_REG + 8) = coin_out_latch | 0xC000;
+    screen_window_regs_update();
+    sprite_dma_start();
+    scroll_layers_finalize_frame();
+    zoom_regs_update();
+    if (!Cd_Error_Flag) {
+        switch_read_six_button();
+        dispenser_sw_read();
+        dispenser_control();
+        coin_in_sound_request();
+        if (!test_flag) {
+            coin_sw_shift();
+            coin_chutes_update(0);
+            coin_lockout_update();
+            coin_sw_sample();
+            coin_sw_shift();
+            coin_chutes_update(1);
+            service_coin_check();
+            coin_lockout_update();
+        }
+    }
+    if (task_tick_mode != 1 && task_tick_mode != 3 && !(task_tick_mode == 2 && (task_tick_mask & system_timer))) {
+        task_sleep_tick();
+    }
+    if (system_ctrl_flag & 2) {
+        vblank_user_hook();
+    }
+    sprite_dma_end_wait();
+    if (bg_vbl_trans_flag) {
+        bgw = &bg_w.bgw[1];
+        oh_opening_demo(bgw->bg_address, 32, 32, 0x1800, 16, 64, bgw->r_limit);
+    }
+    sprite_display_list_build();
+    frame_ready = 0;
+    sound_driver_tick();
+    /* the free-running timer's compare interrupt, twice a frame: the second one samples the coins */
+    frt_tick_count = 2;
+    if (!test_flag) {
+        coin_sw_sample();
+    }
+    hw_frame++;
+}
+
+void hw_set_imask(s32 level) {
+    imask = level;
+    if (level >= 10 || in_interrupt) {
+        return;
+    }
+    in_interrupt = 1;
+    video_dma_run();
+    if (vsync_flag == 0 && frame_pass_count >= 3 && task_ran_flag == 0) {
+        plat_vblank_wait();
+        vblank_interrupt();
+        video_dma_run();
+        plat_frame();
+    }
+    in_interrupt = 0;
+}
+
+s32 hw_get_imask(void) {
+    return imask;
+}
+
+/* ---- tasksw.src */
+
+#ifndef TASK_STACK
+#define TASK_STACK 0x4000       /* the arcade's 1 KB is too little for GCC's frames */
+#endif
+static u8 stacks[8][TASK_STACK] ALIGN(32);
+static u32 scheduler_sp;
+static u32 dead_sp;
+
+/* task->sp is the top of its arcade stack until the task first runs, then a stack in stacks[] */
+static void task_first_run(void) {
+    current_task->entry();
+    destroy_current_task();
+}
+
+void task_dispatch(TCB* task) {
+    s32 n = task - task_tbl;
+    if (task->sp == task->stack_top) {
+        *(u32*)stacks[n] = 0x5AFE57AC;
+        task->sp = (u32*)task_stack_make(stacks[n] + TASK_STACK, task_first_run);
+    }
+    task_switch(&scheduler_sp, (u32)task->sp);
+    if (*(u32*)stacks[n] != 0x5AFE57AC) {
+        plat_fatal("task stack overflow");
+    }
+}
+
+static void task_leave(void) {
+    task_switch((u32*)&current_task->sp, scheduler_sp);
+}
+
+void task_sleep(s32 frames) {
+    current_task->status = frames ? 1 : 5;
+    current_task->state = frames;
+    task_leave();
+}
+
+void task_wait(void) {
+    current_task->wait = 0;
+    current_task->status = 2;
+    task_leave();
+}
+
+void task_exit_to_system(void) {
+    task_switch(&dead_sp, scheduler_sp);
+}
+
+/* the pattern table holds offsets from its own start until this (tools/mkcg.py) */
+void hw_init(void) {
+    CharGfxEntry* p = (CharGfxEntry*)cg_data_tbl;
+    CharGfxEntry* end = 0;
+    for (; end == 0 || p < end; p++) {
+        if (p->set) {
+            p->set = (CharGfxSet*)((u32)p->set + (u32)cg_data_tbl);
+            if (end == 0 || (u32)p->set < (u32)end) {
+                end = (CharGfxEntry*)p->set;
+            }
+        }
+    }
+}
+
+void main_thunk(void) {
+    Game_Task();
+}
+
+void* const vector_table[1];
+
+void vector_restart(void) {
+    plat_fatal("vector_restart");
+}
+
+void bios_vector_restart(s32 mode, s32 arg) {
+    plat_fatal("bios_vector_restart");
+}
