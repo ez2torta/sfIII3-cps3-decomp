@@ -38,8 +38,8 @@ its own: a scene uses up to 50 palettes of 64, and the hardware has room for 16.
 `soft.c` draws the same frame pixel by pixel, from the behaviour of the video chip that MAME documents, and `vbench.c`
 draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on every frame.
 
-Known differences: a shadow multiplies the picture by the average strength of the stage's shade colours, where the
-arcade picks each colour from a table; where two shadows cross the console darkens twice.
+Shadows are the arcade's: what is under one is drawn again, only there, with the palettes 0x8000 colours further on
+(`shades_draw`). The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
 
 ## Display and controls
 
@@ -52,7 +52,7 @@ The signal has a few lines more than the standard one, to run at the arcade's 59
 A held while the game starts keeps the standard. The arcade shows 384x224 as 4:3. Lines keep a whole scale; across, the PowerVR draws 1280 pixels and averages pairs.
 The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all the screen with uneven lines.
 
-X, Y and L are the punches, A, B and R the kicks. Both triggers and Start, then let go: a coin. Meanwhile, left and
+X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
 right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them.
 
 ## Sound

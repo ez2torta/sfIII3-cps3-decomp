@@ -22,7 +22,7 @@
 #ifndef ATLASES
 #define ATLASES     40
 #endif
-#define PAL_SHADOW  2048            /* not a palette: the tile multiplies what is under it by its colours, 31 being 1 */
+#define PALETTES    2048
 
 enum { FLIP_X = 1, FLIP_Y = 2 };
 
@@ -42,6 +42,7 @@ typedef struct {
 extern VIDEO_STATS video_stats;                 /* of the last frame, plus the loads since the one before */
 
 void plat_trace(s32 kind, u32 n);                /* the test bench only, see host.c */
+void plat_page_check(u32 page, const u8* data);  /* and this: stops if it is not what the ROM has */
 
 /* ---- the back end */
 void vb_page_read(u32 page, u32 count, u8* const* dst);
@@ -49,8 +50,10 @@ void vb_spare_put(u32 n, const u8* page);
 void vb_spare_get(u32 n, u8* page);
 void vb_begin(u32 zoom_x, u32 zoom_y, u16 back);         /* zoom: 64 is 1:1, less shows less, larger */
 void vb_tile(u32 atlas, u32 n, const u8* pixels, u32 sub);              /* 256 colours of 0-63, for palette sub */
-void vb_palette(u32 atlas, u32 sub, const u16* colours, s32 shadow);    /* 64, 0BGR */
-void vb_quad(u32 atlas, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 shadow);
+void vb_palette(u32 atlas, u32 sub, const u16* colours);                /* 64, 0BGR */
+void vb_quad(u32 atlas, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order);
+/* only what is inside of l, t, r, b; over the quad of the same order and under the next one */
+void vb_part(u32 atlas, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b);
 void vb_char(u32 no, const u16* pixels);                /* 8x8 of 4 bits, two in each 16-bit word, left one low */
 void vb_char_palette(u32 pal, const u16* colours);      /* 16 */
 void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip);

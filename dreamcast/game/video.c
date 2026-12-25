@@ -41,7 +41,8 @@ static const u8 worth_shift[WORTHS] = { 0, 1, 3, 5 };
 
 static u32 page_age(u32 page, u32 used) {
     u32 age = page_tick - used;
-    return used == COMING ? 0 : page == NONE ? COMING : age < 256 ? 1 : (age >> worth_shift[page_worth[page]]) + 1;
+    /* what is being used now goes after everything else, and in its order: its caller may still be reading it */
+    return used == COMING ? 0 : page == NONE ? COMING : age < 256 ? age + 1 : (age >> worth_shift[page_worth[page]]) + 257;
 }
 
 static s32 oldest(const u16* page, const u32* used, s32 count) {
@@ -135,6 +136,7 @@ static const u8* page_get(u32 page) {
     }
 #ifdef TRACE
     plat_trace('U', page);
+    plat_page_check(page, frame_mem[page_frame[page]]);
 #endif
     frame_used[page_frame[page]] = ++page_tick;
     return frame_mem[page_frame[page]];
@@ -345,6 +347,7 @@ static u16 slot_next[ATLASES * 256];
 static u16 slot_pal[ATLASES * 256];
 static u16 slot_tile[ATLASES * 256];
 
+static void shape_forget(u32 first, u32 count);
 static void tile_forget(u32 tile) {
     u32 s;
     for (s = tile_slot[tile]; s != NONE; s = slot_next[s]) {
@@ -503,6 +506,7 @@ void video_chr_dma(u32 ctrl, u32 dst, u32 src) {
     s->dict = dict_now;
     s->first = first;
     s->count = s->live = count;
+    shape_forget(first, count);
     for (i = first; i < first + count; i++) {
         old = tile_stream[i];
         if (old != NONE && --stream[old].live == 0) {
@@ -627,8 +631,8 @@ typedef struct {
     u16 colour[4][64];      /* as sent */
 } ATLAS;
 static ATLAS atlas[ATLASES];
-static u8 pal_home[PAL_SHADOW + 1];     /* atlas * 4 + quarter where a palette's next tile goes; valid if pal_has */
-static u8 pal_has[PAL_SHADOW + 1];
+static u8 pal_home[PALETTES];     /* atlas * 4 + quarter where a palette's next tile goes; valid if pal_has */
+static u8 pal_has[PALETTES];
 
 static void atlas_empty(u32 a) {
     u32 i, t, s;
@@ -693,34 +697,6 @@ static s32 home_for(u32 pal) {
     return best;
 }
 
-/* The arcade's shadows choose, for what is under them, the colour that is 0x8000 further on; each stage loads there its
-   colours as they look in the shade. Here the shadow multiplies, by what those are on average to the ones they darken. */
-static u16 layer_pals[256];
-static u32 layer_pal_count, shade_done;
-static u16 shade = 0x3DEF;
-
-static void shade_find(void) {
-    u32 sum[3] = { 0, 0, 0 }, dark[3] = { 0, 0, 0 }, i, j, k;
-    for (i = 0; i < layer_pal_count; i++) {
-        const u16* c = (const u16*)hw_color_ram + layer_pals[i] * 64;
-        for (j = 1; j < 64; j++) {
-            if (c[j] & 0x7FFF && c[j + 0x8000] & 0x7FFF) {
-                for (k = 0; k < 3; k++) {
-                    sum[k] += c[j] >> (5 * k) & 31;
-                    dark[k] += c[j + 0x8000] >> (5 * k) & 31;
-                }
-            }
-        }
-    }
-    if (sum[0] && sum[1] && sum[2]) {
-        for (k = 0, shade = 0; k < 3; k++) {
-            /* the chip's colours were rounded down: half a level more in each */
-            u32 v = (dark[k] * 62 + sum[k]) / (sum[k] * 2);
-            shade |= (v > 31 ? 31 : v) << (5 * k);
-        }
-    }
-}
-
 /* send the colours if they changed since the last time */
 static void colours_check(u32 a, u32 sub) {
     ATLAS* t = &atlas[a];
@@ -731,19 +707,6 @@ static void colours_check(u32 a, u32 sub) {
         return;
     }
     t->checked[sub] = now;
-    if (t->pal[sub] == PAL_SHADOW) {
-        if (shade_done != now) {
-            shade_done = now;
-            shade_find();
-        }
-        if (first || t->colour[sub][1] != shade) {
-            for (i = 0; i < 64; i++) {
-                t->colour[sub][i] = i & 1 ? shade : 0x7FFF;
-            }
-            vb_palette(a, sub, t->colour[sub], 1);
-        }
-        return;
-    }
     ram = (const u32*)(hw_color_ram + t->pal[sub] * 128);
     for (i = 0; i < 32 && ram[i] == had[i]; i++) {
     }
@@ -751,7 +714,7 @@ static void colours_check(u32 a, u32 sub) {
         for (i = 0; i < 32; i++) {
             had[i] = ram[i];
         }
-        vb_palette(a, sub, t->colour[sub], 0);
+        vb_palette(a, sub, t->colour[sub]);
         video_stats.palettes++;
     }
 }
@@ -802,27 +765,206 @@ static s32 slot_get(u32 tile, u32 pal) {
     return s;
 }
 
-static u32 palette_of(u32 attr, u32 is64, s32 alpha) {
-    if (alpha) {
-        if (is64) {
-            plat_warn("blend of 64 colours", attr);
-        }
-        return PAL_SHADOW;
-    }
+static u32 palette_of(u32 attr, u32 is64) {
     return is64 ? attr & 0x1FF : (attr & 0x1FF) << 2 & 0x7FF;
+}
+
+static s32 view_w, view_h;
+
+/* ---- shadows
+ *
+ * A shadow does not mix colours: what is under it takes them from the palettes that are 0x8000 colours further on, where
+ * each stage has its colours as they look in the shade. So what is under it is drawn again with those, only where the
+ * shadow is: each quad below is cut into the rectangles of it that are in the shade. */
+
+typedef struct {
+    s16 x, y;
+    u16 tile, pal, order;
+    u8 w, h, top, lines, flip;
+} UNDER;
+#define UNDERS 2048
+static UNDER under[UNDERS];
+static u32 unders, orders;
+
+#define SHADE_LINES 128
+#define SHADE_WORDS 24
+static u32 shade[SHADE_LINES][SHADE_WORDS];
+#define SHADES 512
+static struct { s16 x, y; u16 tile; u8 w, h, top, lines, flip; } shades[SHADES];
+static u32 shade_count;
+
+/* the shape of the last tiles used: a bit for each dot */
+#define SHAPES 64
+static struct { u16 tile, line[16]; u32 used; } shape[SHAPES];
+
+static void shape_forget(u32 first, u32 count) {
+    u32 i;
+    for (i = 0; i < SHAPES; i++) {
+        if (shape[i].tile - first < count) {
+            shape[i].used = 0;
+        }
+    }
+}
+
+static const u16* shape_get(u32 tile) {
+    u32 i, k, old = 0;
+    const u8* p;
+    for (i = 0; i < SHAPES; i++) {
+        if (shape[i].used && shape[i].tile == tile) {
+            shape[i].used = now;
+            return shape[i].line;
+        }
+        if (shape[i].used < shape[old].used) {
+            old = i;
+        }
+    }
+    p = tile_pixels(tile);
+    if (!p) {
+        return 0;
+    }
+    shape[old].tile = tile;
+    shape[old].used = now;
+    for (i = 0; i < 16; i++) {
+        u32 bits = 0;
+        for (k = 0; k < 16; k++) {
+            bits |= (*p++ & 1) << k;
+        }
+        shape[old].line[i] = bits;
+    }
+    return shape[old].line;
+}
+
+static s32 slot_get(u32 tile, u32 pal);
+
+/* A quad under the shade in the lines from y0 to y1 of the screen: each block of dots in the shade, as wide and then as
+   high as it goes. Most are whole tiles. */
+static void shade_quad(const UNDER* q, s32 y0, s32 y1) {
+    s32 t = q->y > y0 ? q->y : y0, b = q->y + q->h < y1 ? q->y + q->h : y1, l = q->x > 0 ? q->x : 0, r = q->x + q->w < view_w ? q->x + q->w : view_w;
+    s32 x, y, s = -1;
+    u32 line[SHADE_LINES], any;
+    for (; l < r; l += 32) {
+        u32 all = r - l < 32 ? (1u << (r - l)) - 1 : ~0u;
+        for (any = 0, y = t; y < b; y++) {
+            const u32* m = &shade[y - y0][l >> 5];
+            u32 v = m[0] >> (l & 31);
+            if (l & 31 && l >> 5 < SHADE_WORDS - 1) {
+                v |= m[1] << (32 - (l & 31));
+            }
+            any |= line[y - t] = v & all;
+        }
+        if (any == 0) {
+            continue;
+        }
+        if (s < 0 && (s = slot_get(q->tile, q->pal | 0x200)) < 0) {
+            return;
+        }
+        for (y = 0; y < b - t; y++) {
+            while (line[y]) {
+                u32 run;
+                s32 end, down;
+                for (x = 0; !(line[y] >> x & 1); x++) {
+                }
+                for (end = x; end < 32 && line[y] >> end & 1; end++) {
+                }
+                run = (end < 32 ? (1u << end) - 1 : ~0u) & ~((1u << x) - 1);
+                for (down = y; down < b - t && (line[down] & run) == run; down++) {
+                    line[down] &= ~run;
+                }
+                vb_part(s >> 8, s & 255, q->top, q->lines, q->x, q->y, q->w, q->h, q->flip, q->order, l + x, t + y, l + end, t + down);
+                video_stats.quads++;
+            }
+        }
+    }
+}
+
+/* the shadows noted down since the last thing that was not one: all their dots together, so that two darken once */
+static void shades_draw(void) {
+    s32 low = 0x7FFF, high = -0x7FFF, from, y, x, i;
+    if (shade_count == 0) {
+        return;
+    }
+    for (i = 0; i < shade_count; i++) {
+        low = shades[i].y < low ? shades[i].y : low;
+        high = shades[i].y + shades[i].h > high ? shades[i].y + shades[i].h : high;
+    }
+    low = low < 0 ? 0 : low;
+    high = high > view_h ? view_h : high;
+    for (from = low; from < high; from += SHADE_LINES) {
+        s32 lines = high - from < SHADE_LINES ? high - from : SHADE_LINES;
+        for (y = 0; y < lines; y++) {
+            for (x = 0; x < SHADE_WORDS; x++) {
+                shade[y][x] = 0;
+            }
+        }
+        for (i = 0; i < shade_count; i++) {
+            s32 w = shades[i].w, h = shades[i].h, dx = (16 << 16) / w, dy = (shades[i].lines << 16) / h;
+            const u16* p;
+            if (shades[i].y >= from + lines || shades[i].y + h <= from || !(p = shape_get(shades[i].tile))) {
+                continue;
+            }
+            for (y = 0; y < h; y++) {
+                s32 to = shades[i].y + y - from;
+                u32 bits = p[shades[i].top + ((shades[i].flip & FLIP_Y ? h - 1 - y : y) * dy >> 16)];
+                if (to < 0 || to >= lines || bits == 0) {
+                    continue;
+                }
+                for (x = 0; x < w; x++) {
+                    s32 at = shades[i].x + x;
+                    if (at >= 0 && at < view_w && bits >> ((shades[i].flip & FLIP_X ? w - 1 - x : x) * dx >> 16) & 1) {
+                        shade[to][at >> 5] |= 1u << (at & 31);
+                    }
+                }
+            }
+        }
+        for (i = 0; i < unders; i++) {
+            const UNDER* q = &under[i];
+            if (q->y < from + lines && q->y + q->h > from && !(q->pal & 0x200)) {
+                shade_quad(q, from, from + lines);
+            }
+        }
+    }
+    shade_count = 0;
+}
+
+/* a tile at a place, or a part of its lines */
+static void place(u32 tile, u32 pal, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 alpha) {
+    s32 s;
+    tile &= TILES - 1;
+    if (alpha) {
+        if (shade_count == SHADES) {
+            shades_draw();
+        }
+        shades[shade_count].x = x; shades[shade_count].y = y; shades[shade_count].w = w; shades[shade_count].h = h;
+        shades[shade_count].top = top; shades[shade_count].lines = lines; shades[shade_count].flip = flip;
+        shades[shade_count++].tile = tile;
+        return;
+    }
+    if (shade_count) {
+        shades_draw();
+    }
+    s = slot_get(tile, pal);
+    orders++;
+    if (s >= 0) {
+        vb_quad(s >> 8, s & 255, top, lines, x, y, w, h, flip, orders);
+        video_stats.quads++;
+    }
+    if (unders < UNDERS) {
+        UNDER* q = &under[unders++];
+        q->x = x; q->y = y; q->w = w; q->h = h;
+        q->tile = tile; q->pal = pal; q->order = orders;
+        q->top = top; q->lines = lines; q->flip = flip;
+    }
 }
 
 /* ---- the sprite list */
 
 #define VREG(o) (*(u16*)(hw_video_reg + (o)))
-static s32 view_w, view_h;
 
 /* the lines from y0 to y1 of a scroll layer */
 static void draw_layer(const u16* r, s32 y0, s32 y1) {
     u32 sy = r[1] + 4, map = (r[4] & 0x7F) << 12, table = (r[4] >> 8 & 0x7F) << 12;
     u32 mirror = r[3] & 0x800 ? 63 : 0, turn = r[3] & 0x400 ? 0x3FF : 0;
-    s32 y, next, x, s;
-    u32 pal, last = NONE, i;
+    s32 y, next, x;
     if (!(r[3] & 0x8000)) {
         return;
     }
@@ -848,27 +990,8 @@ static void draw_layer(const u16* r, s32 y0, s32 y1) {
             u32 col = ((x + sx) / 16 & 63) ^ mirror, a, flip;
             const u16* c = (const u16*)(hw_sprite_ram + map + row * 256 + col * 4);
             a = c[1];
-            pal = palette_of(a, a & 0x200, a & 0x400);
-            if (pal != last && pal < 512) {
-                last = pal;
-                for (i = 0; i < layer_pal_count && layer_pals[i] != pal; i++) {
-                }
-                if (i == layer_pal_count && i < 256) {
-                    layer_pals[layer_pal_count++] = pal;
-                }
-            }
-            s = slot_get(c[0] >> 1, pal);
-            if (s < 0) {
-                continue;
-            }
-            flip = (a & 0x1000 ? FLIP_X : 0) ^ (mirror ? FLIP_X : 0);
-            if (a & 0x800) {
-                flip |= FLIP_Y;
-                vb_quad(s >> 8, s & 255, 16 - top - (next - y), next - y, x, y, 16, next - y, flip, !!(a & 0x400));
-            } else {
-                vb_quad(s >> 8, s & 255, top, next - y, x, y, 16, next - y, flip, !!(a & 0x400));
-            }
-            video_stats.quads++;
+            flip = (a & 0x1000 ? FLIP_X : 0) ^ (mirror ? FLIP_X : 0) | (a & 0x800 ? FLIP_Y : 0);
+            place(c[0] >> 1, palette_of(a, a & 0x200), a & 0x800 ? 16 - top - (next - y) : top, next - y, x, y, 16, next - y, flip, a & 0x400);
         }
     }
 }
@@ -882,7 +1005,7 @@ static void draw_sprite(const u16* l, const u16* g, const u16* e) {
     static const u8 tiles_of[4] = { 8, 1, 2, 4 };
     u32 a = e[1], hd = (e[4] >> 8 & 0x7F) + 1, wd = (e[4] & 0x7F) + 1, ny = tiles_of[e[5] >> 2 & 3], nx = tiles_of[e[5] & 3];
     u32 pal, fx, fy, u, v, n = 0, xi = (wd << 16) / nx, yi = (hd << 16) / ny, xs = xi / 16, ys = yi / 16;
-    s32 x, y, w, h, alpha = (l[4] | a) >> 10 & 1, s;
+    s32 x, y, w, h, alpha = (l[4] | a) >> 10 & 1;
     fx = (a ^ l[4]) >> 12 & 1;
     fy = (a ^ l[4]) >> 11 & 1;
     /* sizes and positions with the chip's roundings: a tile that is not a whole number of dots grows a little */
@@ -900,7 +1023,7 @@ static void draw_sprite(const u16* l, const u16* g, const u16* e) {
     if (fy) {
         y -= (ny - 1) * yi >> 16;
     }
-    pal = palette_of(l[4] & 0x2000 ? l[4] : a, (l[4] & 0x4000 ? l[4] : a) & 0x200, alpha);
+    pal = palette_of(l[4] & 0x2000 ? l[4] : a, (l[4] & 0x4000 ? l[4] : a) & 0x200);
     for (u = 0; u < nx; u++) {
         s32 px = wrap(x + (fx ? -(s32)(u * xi >> 16) : (s32)(u * xi >> 16)));
         if (px >= view_w || px + w <= 0) {
@@ -912,10 +1035,8 @@ static void draw_sprite(const u16* l, const u16* g, const u16* e) {
             if (py >= view_h || py + h <= 0) {
                 continue;
             }
-            s = slot_get((e[0] >> 1) + n, pal);
-            if (s >= 0 && w > 0 && h > 0) {
-                vb_quad(s >> 8, s & 255, 0, 16, px, py, w, h, (fx ? FLIP_X : 0) | (fy ? FLIP_Y : 0), alpha);
-                video_stats.quads++;
+            if (w > 0 && h > 0) {
+                place((e[0] >> 1) + n, pal, 0, 16, px, py, w, h, (fx ? FLIP_X : 0) | (fy ? FLIP_Y : 0), alpha);
             }
         }
     }
@@ -977,6 +1098,7 @@ static void draw_text(void) {
 static void draw_list(void) {
     const u16* l = hw_sprite_list;
     u32 i, j;
+    unders = orders = shade_count = 0;
     for (i = 0; i < 0x200 && !(l[0] & 0x8000); i++, l += 8) {
         const u16* g = (const u16*)(hw_video_reg + (l[0] >> 12 & 7) * 4);
         const u16* e = (const u16*)(hw_sprite_ram + ((l[1] & 0x7FF0) >> 4) * 256);
@@ -997,6 +1119,7 @@ static void draw_list(void) {
             }
         }
     }
+    shades_draw();
 }
 
 s32 video_draw(void) {
@@ -1005,7 +1128,6 @@ s32 video_draw(void) {
     if (!again) {
         now++;
     }
-    layer_pal_count = 0;
     video_stats.quads = video_stats.palettes = video_stats.tiles = video_stats.unpacked = 0;
     zx = zx > 128 ? 128 : zx < 1 ? 64 : zx;
     zy = zy > 128 ? 128 : zy < 1 ? 64 : zy;
@@ -1019,7 +1141,6 @@ s32 video_draw(void) {
         again++;
         return 0;
     }
-    layer_pal_count = 0;
     again = 0;
     vb_begin(zx, zy, *(u16*)hw_color_ram);
     draw_list();

@@ -117,10 +117,8 @@ void plat_color_dma(u32 src, u32 dst, u32 count, u32 fade) {
 static pvr_ptr_t atlas_mem, char_mem, spare_mem;
 static u32 last_state;
 static u8 twiddle[256];
-static float scale_x, scale_y, depth;
+static float scale_x, scale_y;
 static pvr_dr_state_t dr;
-static struct { u16 a, n; s16 x, y, w, h; u8 top, lines, flip; float z; } shadows[1024];
-static u32 shadow_count;
 static u32 wait_us, draw_us, draw_max, draw_sum, tiles_max;
 static uint64_t draw_start;
 
@@ -312,13 +310,13 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
 #endif
 }
 
-void vb_palette(u32 a, u32 sub, const u16* c, s32 shadow) {
+void vb_palette(u32 a, u32 sub, const u16* c) {
     atlas_stale[a] = 3;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + sub * 512) & 0x7FFFFF)));
     s32 line, i, n = 0;
     for (line = 0; line < 16; line++, q += 8) {
         for (i = 0; i < 8; i += 2, n++) {
-            u32 v = n || shadow ? argb(c[n]) : 0;
+            u32 v = n ? argb(c[n]) : 0;
             q[i] = q[i + 1] = v << 16 | v;
         }
         sq_flush(q);
@@ -328,7 +326,7 @@ void vb_palette(u32 a, u32 sub, const u16* c, s32 shadow) {
     {
         const volatile u32* p = (const volatile u32*)(atlas_at(a) + sub * 512);
         for (n = 0; n < 64; n++) {
-            u32 v = n || shadow ? argb(c[n]) : 0;
+            u32 v = n ? argb(c[n]) : 0;
             if (p[n * 2] != (v << 16 | v)) break;
         }
         diag.pal++;
@@ -343,9 +341,7 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
     wait_us = timer_us_gettime64() - draw_start;
     scale_x = pic_w / 384.0f * 64.0f / zx;
     scale_y = pic_h / 224.0f * 64.0f / zy;
-    depth = 1.0f;
     last_state = ~0u;
-    shadow_count = 0;
     pvr_set_bg_color((back & 31) / 31.0f, (back >> 5 & 31) / 31.0f, (back >> 10 & 31) / 31.0f);
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_PT_POLY);
@@ -362,7 +358,7 @@ static void header(u32 state, u32 list, u32 format, u32 size, u32 mem) {
     pvr_sprite_cxt_txr(&cx, list, format, size, size, (pvr_ptr_t)mem, PVR_FILTER_NONE);
     cx.gen.culling = PVR_CULLING_NONE;
     if (list == PVR_LIST_TR_POLY) {
-        cx.blend.src = PVR_BLEND_DESTCOLOR;     /* a shadow: the picture times the texture */
+        cx.blend.src = PVR_BLEND_DESTCOLOR;     /* the scanlines: the picture times the texture */
         cx.blend.dst = PVR_BLEND_ZERO;
     }
     pvr_sprite_compile(&hdr, &cx);
@@ -388,31 +384,27 @@ static void quad(float l, float t, float r, float b, float z, float u0, float v0
     pvr_dr_commit(o);
 }
 
-static void atlas_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, float z, u32 list) {
+void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b) {
     u32 at = twiddle[n];            /* the same order for tiles in an atlas as for pixels in a tile */
-    float u0 = (at & 15) / 16.0f, v0 = ((at >> 4) * 16 + top) / 256.0f, u1 = u0 + 1 / 16.0f, v1 = v0 + lines / 256.0f, s;
-    header(a | list << 8, list, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED, 512, atlas_at(a));
+    float u0 = (at & 15) / 16.0f, v0 = ((at >> 4) * 16 + top) / 256.0f, du = 1 / 16.0f, dv = lines / 256.0f, z = 1 + order / 1024.0f;
+    header(a, PVR_LIST_PT_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED, 512, atlas_at(a));
     if (flip & FLIP_X) {
-        s = u0; u0 = u1; u1 = s;
+        u0 += du; du = -du;
     }
     if (flip & FLIP_Y) {
-        s = v0; v0 = v1; v1 = s;
+        v0 += dv; dv = -dv;
     }
-    quad(pic_x + x * scale_x, pic_y + y * scale_y, pic_x + (x + w) * scale_x, pic_y + (y + h) * scale_y, z, u0, v0, u1, v1);
-}
-
-void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 shadow) {
-    depth += 1 / 1024.0f;
-    if (shadow) {
-        if (shadow_count < 1024) {
-            shadows[shadow_count].a = a; shadows[shadow_count].n = n;
-            shadows[shadow_count].x = x; shadows[shadow_count].y = y; shadows[shadow_count].w = w; shadows[shadow_count].h = h;
-            shadows[shadow_count].top = top; shadows[shadow_count].lines = lines; shadows[shadow_count].flip = flip;
-            shadows[shadow_count++].z = depth;
-        }
+    if (l != x || t != y || r != x + w || b != y + h) {
+        du /= w; dv /= h;
+        quad(pic_x + l * scale_x, pic_y + t * scale_y, pic_x + r * scale_x, pic_y + b * scale_y, z + 1 / 2048.0f,
+             u0 + (l - x) * du, v0 + (t - y) * dv, u0 + (r - x) * du, v0 + (b - y) * dv);
         return;
     }
-    atlas_quad(a, n, top, lines, x, y, w, h, flip, depth, PVR_LIST_PT_POLY);
+    quad(pic_x + x * scale_x, pic_y + y * scale_y, pic_x + (x + w) * scale_x, pic_y + (y + h) * scale_y, z, u0, v0, u0 + du, v0 + dv);
+}
+
+void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order) {
+    vb_part(a, n, top, lines, x, y, w, h, flip, order, x, y, x + w, y + h);
 }
 
 void vb_char(u32 no, const u16* p) {
@@ -529,7 +521,7 @@ static void diag_draw(void) {
 #endif
 
 void vb_end(void) {
-    u32 i, scan = scanlines && lines_out == 480 && size_now != SIZE_FULL;
+    u32 scan = scanlines && lines_out == 480 && size_now != SIZE_FULL;
     frame_draw();
     if (loading) {
         loading_draw();
@@ -539,18 +531,12 @@ void vb_end(void) {
 #endif
     pvr_dr_finish();
     pvr_list_finish();
-    if (shadow_count || scan) {
+    if (scan) {
         pvr_list_begin(PVR_LIST_TR_POLY);
         pvr_dr_init(&dr);
         last_state = ~0u;
-        for (i = 0; i < shadow_count; i++) {
-            atlas_quad(shadows[i].a, shadows[i].n, shadows[i].top, shadows[i].lines, shadows[i].x, shadows[i].y, shadows[i].w, shadows[i].h,
-                       shadows[i].flip, shadows[i].z, PVR_LIST_TR_POLY);
-        }
-        if (scan) {
-            header(0x20000, PVR_LIST_TR_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 8, (u32)scan_mem);
-            quad(0, 0, 1280, 480, 300, 0, 0, 160, 60);
-        }
+        header(0x20000, PVR_LIST_TR_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 8, (u32)scan_mem);
+        quad(0, 0, 1280, 480, 300, 0, 0, 160, 60);
         pvr_dr_finish();
         pvr_list_finish();
     }
@@ -741,12 +727,16 @@ static void read_controls(u16* io) {
     io[2] = ~now[4];
 }
 #else
-/* X Y L punches, A B R kicks; Start starts, both triggers and Start is a coin */
+#define TRIGGER 160     /* of 255 */
+/* X Y L punches, A B R kicks; Start starts, both triggers and Start is a coin. The arcade stick has Z for L and C for R; it
+ * has no triggers, and Flycast says that they are at 128. */
 static void read_controls(u16* io) {
     static const u8 lk[2] = { 0x08, 0x10 }, mk[2] = { 0x04, 0x20 };
     /* Both triggers and Start: let go, they are a coin, a short pulse, because the game takes a switch held for 50 frames
-     * for a stuck one. Left or right meanwhile change the size of the picture, up or down the scanlines, and no coin. */
-    static u8 held[2], used[2], pulse[2], pad[2];
+     * for a stuck one. Left or right meanwhile change the size of the picture, up or down the scanlines, and no coin.
+     * Each coin needs the triggers pressed again: one that is stuck must not make a coin of every Start,
+     * and then Start alone must still be Start. */
+    static u8 held[2], used[2], pulse[2], pad[2], armed[2];
     u32 sys = 0, p[2] = { 0, 0 }, kicks = 0;
     s32 n;
     for (n = 0; n < 2; n++) {
@@ -763,9 +753,14 @@ static void read_controls(u16* io) {
             pulse[n]--;
             sys |= 0x100 << n;
         }
-        if (c->buttons & CONT_START && (held[n] || (c->ltrig > 64 && c->rtrig > 64))) {
+        s32 left = c->ltrig > TRIGGER || c->buttons & CONT_Z, right = c->rtrig > TRIGGER || c->buttons & CONT_C;
+        if (!left || !right) {
+            armed[n] = 1;
+        }
+        if (c->buttons & CONT_START && (held[n] || (armed[n] && left && right))) {
             u32 now = p[n] & ~pad[n];
             held[n] = 1;
+            armed[n] = 0;
             if (now) {
                 size_now = (size_now + (now & 8 ? 1 : now & 4 ? SIZES - 1 : 0)) % SIZES;
                 scanlines ^= (now & 3) != 0;
@@ -786,10 +781,10 @@ static void read_controls(u16* io) {
         } else {
             if (c->buttons & CONT_X) p[n] |= 0x10;
             if (c->buttons & CONT_Y) p[n] |= 0x20;
-            if (c->ltrig > 64) p[n] |= 0x40;
+            if (left) p[n] |= 0x40;
             if (c->buttons & CONT_A) kicks |= lk[n];
             if (c->buttons & CONT_B) kicks |= mk[n];
-            if (c->rtrig > 64) {
+            if (right) {
                 if (n == 0) kicks |= 2;
                 else sys |= 0x400;
             }

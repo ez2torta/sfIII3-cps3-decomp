@@ -13,7 +13,7 @@ static u8 tex[ATLASES][65536];          /* in the PowerVR's order */
 static u16 pal[ATLASES][256];
 static u8 chr[512][64];
 static u16 chr_pal[32][16];
-static u16 pix[448][1024];              /* 0x8000: in shadow */
+static u16 pix[448][1024], depth[448][1024];
 static u32 zoom_x, zoom_y;
 static u16 text[224][384];
 
@@ -21,6 +21,14 @@ void vb_page_read(u32 page, u32 count, u8* const* dst) {
     for (; count; count--, page++) {
         plat_trace('R', page);
         soft_rom_read(page * GFX_PAGE, *dst++, GFX_PAGE);
+    }
+}
+
+void plat_page_check(u32 page, const u8* data) {
+    static u8 want[GFX_PAGE];
+    soft_rom_read(page * GFX_PAGE, want, GFX_PAGE);
+    if (memcmp(want, data, GFX_PAGE)) {
+        plat_fatal("a page of graphics is not what it should be");
     }
 }
 
@@ -40,12 +48,13 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
     for (y = 0; y < 448; y++) {
         for (x = 0; x < 1024; x++) {
             pix[y][x] = back & 0x7FFF;
+            depth[y][x] = 0;
         }
     }
     memset(text, 0, sizeof(text));
 }
 
-static u32 order(u32 x, u32 y) {
+static u32 order_of(u32 x, u32 y) {
     u32 i, n = 0;
     for (i = 0; i < 8; i++) {
         n |= (y >> i & 1) << (2 * i) | (x >> i & 1) << (2 * i + 1);
@@ -57,41 +66,34 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
     s32 x, y;
     for (y = 0; y < 16; y++) {
         for (x = 0; x < 16; x++) {
-            tex[a][n * 256 + order(x, y)] = p[y * 16 + x] | sub << 6;
+            tex[a][n * 256 + order_of(x, y)] = p[y * 16 + x] | sub << 6;
         }
     }
 }
 
-void vb_palette(u32 a, u32 sub, const u16* c, s32 shadow) {
+void vb_palette(u32 a, u32 sub, const u16* c) {
     s32 i;
     for (i = 0; i < 64; i++) {
-        pal[a][sub * 64 + i] = i || shadow ? 0x8000 | (c[i] & 0x7FFF) : 0;
+        pal[a][sub * 64 + i] = i ? 0x8000 | (c[i] & 0x7FFF) : 0;
     }
 }
 
-void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, s32 shadow) {
+void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b) {
     s32 i, j, dx = (16 << 16) / w, dy = (lines << 16) / h;
-    for (j = 0; j < h; j++) {
-        for (i = 0; i < w; i++) {
-            s32 tx = (flip & FLIP_X ? w - 1 - i : i) * dx >> 16, ty = top + ((flip & FLIP_Y ? h - 1 - j : j) * dy >> 16);
-            u32 c = pal[a][tex[a][n * 256 + order(tx, ty)]];
-            if (!(c & 0x8000) || x + i < 0 || x + i >= 1024 || y + j < 0 || y + j >= 448) {
-                continue;
+    for (j = t < 0 ? 0 : t; j < b && j < 448; j++) {
+        for (i = l < 0 ? 0 : l; i < r && i < 1024; i++) {
+            s32 tx = (flip & FLIP_X ? w - 1 - (i - x) : i - x) * dx >> 16, ty = top + ((flip & FLIP_Y ? h - 1 - (j - y) : j - y) * dy >> 16);
+            u32 c = pal[a][tex[a][n * 256 + order_of(tx, ty)]];
+            if (c & 0x8000 && order >= depth[j][i]) {
+                pix[j][i] = c & 0x7FFF;
+                depth[j][i] = order;
             }
-            if (shadow) {
-                u32 k = c, o;
-                c = pix[y + j][x + i];
-                if (c & 0x8000 || (k & 0x7FFF) == 0x7FFF) {       /* overlapping shadows darken once; the PowerVR does it twice */
-                    continue;
-                }
-                for (o = 0x8000, tx = 0; tx < 15; tx += 5) {
-                    o |= ((c >> tx & 31) * (k >> tx & 31) + 15) / 31 << tx;
-                }
-                c = o;
-            }
-            pix[y + j][x + i] = shadow ? c : c & 0x7FFF;
         }
     }
+}
+
+void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order) {
+    vb_part(a, n, top, lines, x, y, w, h, flip, order, x, y, x + w, y + h);
 }
 
 void vb_char(u32 no, const u16* p) {
