@@ -39,7 +39,8 @@ its own: a scene uses up to 50 palettes of 64, and the hardware has room for 16.
 draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on every frame.
 
 Shadows are the arcade's: what is under one is drawn again, only there, with the palettes 0x8000 colours further on
-(`shades_draw`). The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
+(`shades_draw`). The flash of a super art
+puts the whole background in the shade at once, so its tiles are unpacked in those palettes ahead, in idle time (`warm_shades`). The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
 
 ## Display and controls
 

@@ -17,6 +17,7 @@
 /* Before a frame is drawn its list is gone through once without drawing, to unpack the tiles that are missing. When that
    takes too long the screen keeps the frame before and the rest is left for the next: the game and its music go on. */
 static s32 preparing, unready;
+static s32 warming;                     /* ahead of need, in the time left: takes what is there and asks for nothing */
 
 VIDEO_STATS video_stats;
 static u32 now = 8;     /* frame number, for the least recently used */
@@ -166,7 +167,7 @@ void video_preload(u32 first, u32 count) {
 /* where each fighter's graphics are: for each worth, from the pages most used to the least, first, count, ..., 0 */
 #include "fighters.h"
 /* what most matches use: hit marks, dust, shadows, gauges, names */
-static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1421, 4, 1430, 2, 1433, 4, 1485, 2, 1959, 3, 0 };
+static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1421, 4, 1430, 2, 1433, 4, 1450, 3, 1485, 2, 1959, 4, 0 };
 
 void video_fighter(u32 group) {
     const u16* p;
@@ -295,6 +296,9 @@ static s32 page_here(u32 page) {
     u32 i;
     if (page >= GFX_PAGES || page_frame[page] != NONE || spare_find(page) >= 0) {
         return 1;
+    }
+    if (warming) {
+        return 0;
     }
     for (i = 0; i < wants && want[i] != page; i++) {
     }
@@ -440,6 +444,7 @@ static void stream_begin(u32 id) {
 }
 
 /* In the time that a frame has left: one more block of the streams that came last. 0: nothing to do. */
+static s32 warm_shades(void);
 s32 video_idle(void) {
     if (scan_in - scan_out > SCANS) {
         scan_out = scan_in - SCANS;
@@ -475,7 +480,7 @@ s32 video_idle(void) {
             return 1;
         }
     }
-    return 0;
+    return warm_shades();
 }
 
 void video_chr_dma(u32 ctrl, u32 dst, u32 src) {
@@ -590,7 +595,7 @@ static const u8* tile_pixels(u32 tile) {
             *from = begin;
         }
         for (; from < to; from++) {
-            if (preparing && (unready || (unready = plat_time_up()))) {
+            if (preparing && (unready || (unready = !warming && plat_time_up()))) {
                 return 0;
             }
             if (preparing && !(page_here(from->src / GFX_PAGE) && page_here(s->dict / GFX_PAGE))) {
@@ -732,7 +737,7 @@ static s32 slot_get(u32 tile, u32 pal) {
         }
     }
     if (s == NONE) {
-        if (preparing && (unready || (unready = plat_time_up()))) {
+        if (preparing && (unready || (unready = !warming && plat_time_up()))) {
             return -1;
         }
         p = tile_pixels(tile);
@@ -780,11 +785,13 @@ static s32 view_w, view_h;
 typedef struct {
     s16 x, y;
     u16 tile, pal, order;
-    u8 w, h, top, lines, flip;
+    u8 w, h, top, lines, flip, layer;
 } UNDER;
 #define UNDERS 2048
 static UNDER under[UNDERS];
 static u32 unders, orders;
+static u32 warm_at;
+static s32 in_layer;
 
 #define SHADE_LINES 128
 #define SHADE_WORDS 24
@@ -1026,8 +1033,39 @@ static void place(u32 tile, u32 pal, u32 top, u32 lines, s32 x, s32 y, s32 w, s3
         UNDER* q = &under[unders++];
         q->x = x; q->y = y; q->w = w; q->h = h;
         q->tile = tile; q->pal = pal; q->order = orders;
-        q->top = top; q->lines = lines; q->flip = flip;
+        q->top = top; q->lines = lines; q->flip = flip; q->layer = in_layer;
     }
+}
+
+/* The flash of a super art darkens the whole background from one frame to the next, more than 300 tiles: the background's
+   tiles are unpacked in the shade too in the time that the frames before leave. One tile at most; 0: nothing to do. */
+static s32 warm_shades(void) {
+    s32 i, s, made = 0;
+    if (unready || missing || warm_at == unders) {
+        return 0;               /* the picture itself comes first */
+    }
+    /* only while some atlases have had no use for a while: the fighters' own tiles are worth more */
+    for (i = s = 0; i < ATLASES; i++) {
+        s += atlas[i].used + 45 < now || atlas[i].fill == 0;
+    }
+    if (s < 2) {
+        warm_at = unders;
+        return 0;
+    }
+    for (i = 0; i < 64 && !made && warm_at < unders; i++, warm_at++) {
+        const UNDER* q = &under[warm_at];
+        u32 had = video_stats.tiles;
+        if (!q->layer || q->pal & 0x200) {
+            continue;
+        }
+        warming = preparing = 1;
+        s = missing;
+        slot_get(q->tile, q->pal | 0x200);
+        missing = s;
+        warming = preparing = 0;
+        made = video_stats.tiles != had;
+    }
+    return warm_at < unders;
 }
 
 /* ---- the sprite list */
@@ -1172,7 +1210,7 @@ static void draw_text(void) {
 static void draw_list(void) {
     const u16* l = hw_sprite_list;
     u32 i, j;
-    unders = orders = shade_count = batch = part_at = 0;
+    unders = orders = shade_count = batch = part_at = warm_at = 0;
     if (preparing) {
         parts = 0;
         parts_good = 1;
@@ -1192,7 +1230,9 @@ static void draw_list(void) {
                 if (y0 < 0) y0 = 0;
                 if (y1 > view_h) y1 = view_h;
                 if (y0 < y1) {
+                    in_layer = 1;
                     draw_layer((const u16*)(hw_video_reg + 0x20 + (e[5] >> 4 & 3) * 16), y0, y1);
+                    in_layer = 0;
                 }
             }
         }
