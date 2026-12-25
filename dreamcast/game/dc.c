@@ -551,6 +551,10 @@ static void read_controls(u16* io) {
         memcpy(now, script_at, sizeof(now));
         script_at[0] = 0xFFFFFFFF;
     }
+    if (force_hands_off) {
+        io[0] = io[1] = io[2] = 0xFFFF;
+        return;
+    }
     io[0] = ~now[3];
     io[1] = ~(now[2] << 8 | now[1]);
     io[2] = ~now[4];
@@ -635,6 +639,12 @@ void plat_frame(void) {
             frame_max = frame_us;
         }
     }
+#ifdef FORCE
+    static const s32 forced[2] = { FORCE };
+    force_fight = forced[0];
+    force_ending = forced[1];
+    force_frame();
+#endif
 #ifdef CHECK
     if (hw_frame % CHECK == 0)
     printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x snd%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,

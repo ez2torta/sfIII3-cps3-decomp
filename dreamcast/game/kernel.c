@@ -48,10 +48,23 @@ u8 bios_region_code = 0x01;
 u8 bios_cd_flags = 0x0B;
 u8 bios_area_code = 0;
 
-/* The start of the BIOS, the SH-2 vector table, which the game reads through null table pointers (HW_NULL). */
-static const u16 bios_start[16] = {
-    0x0000, 0x0400, 0x0208, 0x0000, 0x0000, 0x0400, 0x0208, 0x0000, 0x0000, 0x0000, 0x0000, 0x0400, 0x0000, 0x1F84, 0x0000, 0x0400,
+/* The start of the BIOS, the SH-2 vector table, which the game reads through null table pointers (HW_NULL): the address of
+ * the common handler, 0x400, but for these. */
+#define V(a) 0x0000, a
+#define V4 V(0x400), V(0x400), V(0x400), V(0x400)
+static const u16 bios_start[504] = {
+    V(0x0400), 0x0208, 0x0000, V(0x0400), 0x0208, 0x0000,
+    V(0x0000), V(0x0400), V(0x1F84), V(0x0400), V(0x0400), V(0x1F9C), V(0x1FB4), V(0x0400),
+    V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4,
+    V(0x0400), V(0x0400), V(0x0400), V(0x1D24), V(0x1D98), V(0x1C24), V(0x1C76), V(0x1CD2),
+    V(0x0400), V(0x0400), V(0x1EE0), V(0x0400), V4, V(0x1DE6), V(0x1E20), V(0x1E78), V(0x0400),
+    V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4,
+    V(0x2072), 0x0208, 0x0000, V(0x20C2), 0x0208, 0x0000,
+    V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4,
+    V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4,
 };
+
+s32 hw_call_se_deep;
 
 const void* hw_null(u32 ofs) {
     if (ofs + 16 > sizeof(bios_start)) {
@@ -301,6 +314,8 @@ static void vblank_interrupt(void) {
     dma_queue_drain_try();
     Irl_Family();
     *(u16*)(IO_REG + 8) = coin_out_latch | 0xC000;
+    /* with 9 credits the lockout coils return the coins (bits 0 and 1 clear): the switches do not see them */
+    *(u16*)IO_REG |= (~coin_out_latch & 3) << 8;
     screen_window_regs_update();
     sprite_dma_start();
     hw_copy(hw_sprite_list, hw_sprite_ram, sizeof(hw_sprite_list));

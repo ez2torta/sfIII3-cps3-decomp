@@ -65,7 +65,10 @@ void hw_set_imask(s32 level);
 s32 hw_get_imask(void);
 
 /* entry i of a table whose pointer may be 0 */
+extern s32 force_fight, force_ending, force_hands_off;       /* force.c */
+void force_frame(void);
 const void* hw_null(u32 ofs);
+extern s32 hw_call_se_deep;             /* see Call_Se in prep.py */
 #define HW_NULL(p, i) ((p) ? &(p)[i] : (__typeof__(&(p)[0]))hw_null((i) * sizeof((p)[0])))
 
 /* a player's super art, or the BIOS seen as one while the pointer is 0 (read only) */

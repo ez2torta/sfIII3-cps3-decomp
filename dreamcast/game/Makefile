@@ -38,7 +38,7 @@ ELF = $(OUT)/game-$(HOST)
 ifeq ($(HOST),san)
 GAME_FLAGS += -fsanitize=bounds
 endif
-PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o
+PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o
 STACK = $(if $(filter dc,$(HOST)),0x4000,0x20000)
 SND = $(OUT)/snd-$(if $(filter be,$(HOST)),be,le).bin
 CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
@@ -71,9 +71,9 @@ cdi: $(ELF) $(OUT)/gfx.bin
 	$(KOS_MKDCDISC) -b $(ELF).bin -f $(OUT)/disc/CGCHAR.BIN -f $(OUT)/disc/GFX.BIN -o $(ELF).cdi -n SF3GAME -N
 
 # CHECK=n: the check line of host.c every n frames on the serial port. LOG=1: times and disc readings. SCRIPT=file: play an
-# input script
+# input script. FORCE=fight,ending: force.c, with a script
 $(OBJ)/plat/dc.o: dc.c hw.h video.h sound.h load.h $(SCRIPT)
-	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') -I. -idirafter $(GEN)/include -c -o $@ $<
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
 	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
@@ -92,7 +92,7 @@ $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %
 $(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h
 	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"cgchar-$(if $(filter be,$(HOST)),be,le).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
 
-$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h
 	$(CC) $(GAME_FLAGS) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)

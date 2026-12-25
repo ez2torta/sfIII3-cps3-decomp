@@ -43,6 +43,8 @@ a, raw = load(sys.argv[2]), load(sys.argv[3])
 # the two sides are sampled at different points of a tick: take the distance at which the phases of the game agree most
 shift = min(range(-3, 4), key=lambda s: sum(a[t][2] != raw[t + s][2] for t in a if t + s in raw))
 b = {t - shift: r for t, r in raw.items()}
+# the sound registers are written in the interrupt that ends a tick: the arcade shows them in the next record
+b = {t: r[:5] + (b[t + 1][5],) for t, r in b.items() if t + 1 in b}
 print("the arcade's records are taken", shift, "ticks away")
 both = sorted(a.keys() & b.keys())
 print(len(a), "ticks of the port,", len(b), "of the arcade,", len(both), "in both, up to", both[-1])
@@ -58,6 +60,8 @@ for name, f in (("phase of the game", lambda r: r[2]), ("random counters", lambd
                 ("sound registers", lambda r: r[5]), ("sprite RAM", lambda r: r[1][0]), ("colour RAM", lambda r: r[1][1]), ("text RAM", lambda r: r[1][2])):
     bad = [t for t in both if f(a[t]) != f(b[t])]
     print(f"{name}: {len(bad)} ticks differ", bad[:6] if bad else "")
+    if bad and name == "sound registers":
+        print("   voice/halfword port arcade", [(f"{i // 16}/{i % 16}", a[bad[0]][5][i * 2:i * 2 + 2].hex(), b[bad[0]][5][i * 2:i * 2 + 2].hex()) for i in range(256) if a[bad[0]][5][i * 2:i * 2 + 2] != b[bad[0]][5][i * 2:i * 2 + 2]][:6])
     if bad and name in ("phase of the game", "random counters"):
         print("   port", f(a[bad[0]]), "arcade", f(b[bad[0]]))
     if bad and name == "fighters":

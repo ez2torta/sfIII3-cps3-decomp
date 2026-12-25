@@ -333,6 +333,7 @@ void plat_frame(void) {
     if (cmp_file) {
         cmp_write();
     }
+    force_frame();
     if (ram_prefix && hw_frame >= ram_from && hw_frame <= ram_to) {
         ram_dump();
     }
@@ -362,6 +363,9 @@ void plat_frame(void) {
         kicks = script_at[4];
         script_at[0] = 0xFFFFFFFF;
     }
+    if (force_hands_off) {
+        p1 = p2 = sys = kicks = 0;
+    }
     ((u16*)hw_io_reg)[0] = ~sys;
     ((u16*)hw_io_reg)[1] = ~(p2 << 8 | p1);
     ((u16*)hw_io_reg)[2] = ~kicks;
@@ -387,6 +391,9 @@ int main(int argc, char** argv) {
             pic_to = ~0u;
         } else if (!strcmp(argv[i], "-c")) {
             cmp_file = fopen(argv[++i], "wb");
+        } else if (!strcmp(argv[i], "-f")) {
+            force_fight = atoi(argv[++i]);
+            force_ending = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "-t")) {       /* ticks that the arcade had spent before: the random numbers start from the timer */
             extern u32 system_timer;
             system_timer = atoi(argv[++i]);

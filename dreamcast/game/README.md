@@ -13,6 +13,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
 | `sound.c` | the sound chip's voices on the AICA |
+| `force.c` | short cuts to the bonus stages and the endings, for the tests |
 | `sbench.c` | the reference sound, and a simulation of the AICA |
 | `cg_data.S`, `../tools/mkcg.py` | the pattern table, made from your own `sfiii3.zip`: the common part stays in memory, the fighters go to `CGCHAR.BIN` on the disc |
 | `tools/` | `mkin.py` random matches, `ramlayout.py` and `ramdiff.py` compare all variables of two builds |
@@ -101,6 +102,12 @@ the phase of the game, the random counters, both fighters' structures and check 
 changes of screen, that the arcade does not finish in time and the port does. MAME shows the text layer one frame ahead of
 the sprites; the port shows both at once.
 
+`-f 2 0`, `-f 5 0` and `-f 10 <fighter>` (`CMP_FORCE="2 0"`... in MAME, `FORCE=2,0`... for the Dreamcast) go to the car, to
+Sean's basketballs and to a fighter's ending. The game reads through null pointers there, which on the board gives the vector
+table of the BIOS (`bios_start` in `kernel.c`), and takes the position of two sounds from its stack (`Call_Se` in `prep.py`).
+
 ## State
 
-It plays whole in Flycast. Not tried: a real console, the endings and the bonus stages.
+It plays whole in Flycast. All 21 endings, with the staff roll, and both bonus stages match MAME tick by tick (phases,
+random numbers, fighters, sound registers) with one input script; in Flycast, both bonus stages and Ryu's and Akuma's endings
+were run too. Not tried: a real console.

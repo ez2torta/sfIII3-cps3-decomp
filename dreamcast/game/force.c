@@ -1,0 +1,31 @@
+/*
+ * force.c  Short cuts to the bonus stages and the endings, for the tests (host.c's -f, FORCE= on the Dreamcast)
+ *
+ * Player 1 wins every fight at the first hit, as if it was fight number force_fight (2 and 5: a bonus stage follows; 10: the
+ * ending, of the fighter force_ending). No buttons during the ending. ../tools/mamecmp.lua does the same to the arcade.
+ */
+#include "structs.h"
+#include "work.h"
+#include "hw.h"
+
+s32 force_fight = -1, force_ending;
+s32 force_hands_off;
+
+void force_frame(void) {
+    if (force_fight < 0) {
+        return;
+    }
+    if (G_No0 == 1 && G_No1 == G1_FIGHT && Allow_a_battle_f) {
+        VS_Index[0] = force_fight;
+        if (plw[1].wu.vital_new > 1) {
+            plw[1].wu.vital_new = 1;
+        }
+        if (plw[0].wu.vital_new >= 0) {
+            plw[0].wu.vital_new = 160;
+        }
+    }
+    if (G_No0 == 1 && G_No1 == G1_ENDING && G_No2 < 2) {
+        End_PL = force_ending;
+    }
+    force_hands_off = G_No0 == 1 && G_No1 == G1_ENDING;
+}

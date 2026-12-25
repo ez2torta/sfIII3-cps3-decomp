@@ -19,6 +19,24 @@ if os.getenv("CMP_IN") then
         end
     end
 end
+-- CMP_FORCE="fight ending": see force() in host.c
+local fight, ending = (os.getenv("CMP_FORCE") or ""):match("(%d+) (%d+)")
+local off = false
+local function force()
+    local g0, g1, g2 = cpu:read_u16(0x02015436), cpu:read_u16(0x02015438), cpu:read_u16(0x0201543A)
+    if g0 == 1 and g1 == 2 and cpu:read_u8(0x02011389) ~= 0 then
+        cpu:write_u16(0x02015506, tonumber(fight))
+        if cpu:read_i16(0x020691A2) > 1 then cpu:write_u16(0x020691A2, 1) end
+        if cpu:read_i16(0x02068D0A) >= 0 then cpu:write_u16(0x02068D0A, 160) end
+    end
+    if g0 == 1 and g1 == 8 and g2 < 2 then cpu:write_u8(0x02016B81, tonumber(ending)) end
+    if g0 == 1 and g1 == 8 and not off then
+        for _, f in ipairs(fields) do f.f:set_value(0) end
+    end
+    off = g0 == 1 and g1 == 8
+end
+local light = os.getenv("CMP_LIGHT")        -- without the video memories: much faster
+local nothing = light and string.rep("\0", 0xD0000)
 local n, last = 0, 0
 local function frame()
     local t = cpu:read_u32(0x02007F00)
@@ -26,7 +44,7 @@ local function frame()
     if t == 0 or t > 0x100000 then return end
     if os.getenv("CMP_STEREO") then cpu:write_u8(0x02000008, 0) cpu:write_u8(0x02079C5B, 1) end     -- EXTERNAL, which the port starts with
     while script[at] and script[at].t < t do
-        for _, f in ipairs(fields) do
+        for _, f in ipairs(off and {} or fields) do
             f.f:set_value((script[at][f.tag] & f.mask) ~= 0 and 1 or 0)
         end
         at = at + 1
@@ -35,9 +53,10 @@ local function frame()
         last = t
         out:write(string.pack(">I4I4I4I4", n, t, cpu:read_u32(0x02007F0C), cpu:read_u32(0x02007EEC)), cpu:read_range(0x02015436, 0x0201543D, 8), cpu:read_range(0x020155E8, 0x020155EB, 8),
             cpu:read_range(0x02016AE0, 0x02016AE3, 8), cpu:read_range(0x02068C6C, 0x02068C6C + 2351, 8), cpu:read_range(0x040E0000, 0x040E01FF, 8),
-            cpu:read_range(0x04000000, 0x0407FFFF, 8), cpu:read_range(0x04080000, 0x040BFFFF, 8), cpu:read_range(0x05040000, 0x0504FFFF, 8))
+            nothing or cpu:read_range(0x04000000, 0x0407FFFF, 8) .. cpu:read_range(0x04080000, 0x040BFFFF, 8) .. cpu:read_range(0x05040000, 0x0504FFFF, 8))
     end
-    if os.getenv("CMP_SNAP") and t >= 600 and (t + 3) % 100 < 7 then
+    local every = tonumber(os.getenv("CMP_SNAP") or 0)      -- the three ticks after each multiple of it
+    if every > 0 and t >= 600 and t % every < 3 then
         manager.machine.screens[":screen"]:snapshot(string.format("%05d.png", t))
     end
     if (" " .. (os.getenv("CMP_DUMP") or "") .. " "):find(" " .. t .. " ", 1, true) then
@@ -47,6 +66,7 @@ local function frame()
             d:close()
         end
     end
+    if fight and t ~= 0 then force() end
     if t >= ticks then out:close() manager.machine:exit() end
 end
 cmp_sub = emu.add_machine_frame_notifier(frame)

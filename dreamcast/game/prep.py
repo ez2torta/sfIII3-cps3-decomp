@@ -145,12 +145,30 @@ for name, count in (("aboutspr", 20), ("CMD_MAIN", 1)):
     sub(f"src/{name}.c", r"cg_data_list\[((?:[^\[\]]|\[[^\]]*\])+)\]\.", r"cg_at(\1)->", count)
 text("src/aboutspr.c", "(CharGfxEntry*)cg_data_tbl;", "0;")
 text("include/work.h", "extern CharGfxEntry * cg_data_list;", "extern CharGfxEntry * cg_data_list;\nCharGfxEntry* cg_at(u32 id);")
+# the staff roll has letters without a pattern: their set is the BIOS, with 0 cells
+sub("src/aboutspr.c", r"set = cg_at\(chr\)->set;", "set = HW_NULL(cg_at(chr)->set, 0);", 2)
+text("src/aboutspr.c", "cg_at(ewk->conn[i].chr)->set->cells", "HW_NULL(cg_at(ewk->conn[i].chr)->set, 0)->cells")
+files["src/aboutspr.c"] = '#include "hw.h"\n' + files["src/aboutspr.c"]
 # and they may have moved since the work last changed pattern
 text("src/aboutspr.c", "    cached:\n", "    cached:\n    wk->spr.cells = (CHAR_CELL*)&set->chunk[set->count];\n")
 
 # collision before a player or an effect has its boxes
 for name, count in (("PLS02", 4), ("PLS01", 1)):
     sub(f"src/{name}.c", r"(\w+(?:->wu\.|->)h_hos)->", r"HW_NULL(\1, 0)->", count)
+    files[f"src/{name}.c"] = '#include "hw.h"\n' + files[f"src/{name}.c"]
+
+# the bonus car touches the player before it has its boxes
+text("src/PLS02.c", "&efw->hosei_adrs[ix].hos_box[0]", "HW_NULL(efw->hosei_adrs, ix)->hos_box")
+# Sean throws the bonus stage's balls without an attack entry
+sub("src/PLPAT12.c", r"(void Att_PL12_BONUS_STAGE\(PLW\* wk\) \{\n(?:.*\n){5}.*)wk->as->data_ix;", r"\1HW_NULL(wk->as, 0)->data_ix;")
+files["src/PLPAT12.c"] = '#include "hw.h"\n' + files["src/PLPAT12.c"]
+# The caller's object is never passed on: the arcade takes the position from its stack. Seen in MAME, only the bonus stages
+# come here. The count of the balls (A7h) is at one side; the parts of the car (3E4h) at the other, but for those that land
+# through char_move_cmja, one call deeper.
+sub("src/se_3.c", r"(void Call_Se\(WORK_Other\* ewk, u16 Code\) \{\n    s16 pos;\n    PLW\* wk);(\n.*\n        pos = )Get_Position\(wk\);",
+    r"\1 = (PLW*)ewk;\2Code == 0xA7 || hw_call_se_deep ? 126 : Code == 0x3E4 ? 1 : Get_Position(wk);")
+sub("src/EFFK2.c", r"char_move_cmja\(&ewk->wu\);", "{\n            hw_call_se_deep = 1;\n            char_move_cmja(&ewk->wu);\n            hw_call_se_deep = 0;\n        }", 3)
+for name in ("se_3", "EFFK2"):
     files[f"src/{name}.c"] = '#include "hw.h"\n' + files[f"src/{name}.c"]
 
 # divisions whose divisor is 0 in normal play (the PC build traps on any that is missing here)
@@ -166,6 +184,8 @@ divide("src/Grade.c", "(num2 * 100) / judge_item[ix][Play_Type].att_renew", "num
 divide("src/Grade.c", "(judge_item[ix2][Play_Type].grd_miss * 100) / judge_item[ix2][Play_Type].grd_mcnt",
        "judge_item[ix2][Play_Type].grd_miss * 100", "judge_item[ix2][Play_Type].grd_mcnt")
 divide("src/Grade.c", "(point2 * 100) / judge_item[ix][Play_Type].att_renew", "point2 * 100", "judge_item[ix][Play_Type].att_renew")
+sub("src/Grade.c", r"\(\((judge_item\[ix2\]\[Play_Type\]\.att_renew) - (judge_item\[ix2\]\[Play_Type\]\.clean_hits)\) \* 100\) /\s*judge_item\[ix2\]\[Play_Type\]\.att_renew",
+    r"HW_DIV((\1 - \2) * 100, \1)")
 for item in ("offence_total", "defence_total", "tech_pts_total", "ex_point_total"):
     divide("src/Grade.c", f"judge_item[ix][Play_Type].{item} / judge_com[ix].round", f"judge_item[ix][Play_Type].{item}",
            "judge_com[ix].round")
