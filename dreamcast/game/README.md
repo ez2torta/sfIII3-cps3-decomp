@@ -209,6 +209,34 @@ lines of it showed through as light bricks. Depths grow by a proportion now (`de
 The hit marks, dust, sparks and beams that every match uses are ready in part too, as one more "fighter" in `mktiles.py`
 (`COMMON`), and so is the lightning of Makoto's super.
 
+## Stages made ready
+
+The background of a stage is one transfer of 780 to 4665 tiles (`bg_gfx_tbl`), unpacked sixteen at a time as it came into view.
+`mktiles.py` now has a group for each of the 21 stages too, with that transfer and the patterns of the stage's own pages; a
+transfer of more than 16 tiles has a block for each 16, found at its source + n. A stage takes 1 to 6 pages more than before, and it
+is used ready if it fits with the fighters in `STAGE_BUDGET` (215 pages): the largest pairs keep the old way, for with 250 the disc was
+waited for in 79 pictures of eight matches instead of 50 (disc 23: 74). `STAGEB=n` sets it on the PC. The rays of the K.O. and the
+effects of Ibuki's supers are ready in part as well, and blocks fill the pages better.
+
+In those eight matches, pictures with more than 60 tiles to unpack the slow way went from 274 to 178 (144 of them Q against Hugo, a
+pair that is too large). `-q` finds no dot that is not the reference's in 2700 pictures of each stage.
+
+In a diagnostic build, `REG .. BAD` may count a few: the chip clears the key bit of a sound that ends before it is read back.
+
+## Steps of 5 ms, and the time a picture has
+
+The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, and about 85 shown twice, which the meter does not count
+(they show when the time between pictures is compared with their frame numbers). Two causes:
+
+- 64 of the 255 pages of graphics are in video memory, and one was brought back whole (32 KB, 5.2 ms) to use a tile of some 200 bytes
+  of it: preparing took 5, 10 or 15 ms more, with few tiles. `page_look` reads the tile where it is; pages that are read again
+  and again come back in idle time (`page_promote`), and graphics as they were and directories are the last to go there. On the PC, in
+  twelve fights, pages brought back in a hurry went from 122 to 16; pictures that wait for the disc from 73 to 79.
+- Preparing gave up at 11.5 ms, though the PowerVR may get a picture after the end of the frame and still have it in time
+  (`plat_time_up`). Now the limit is what the PowerVR leaves of the two frames, 20.5 ms at most. Not measured yet.
+
+Reading the pages of a fighter's next poses ahead, found in the animation script, was tried: 95 pictures waited instead of 79.
+
 ## The rays behind the K.O.
 
 One drawing that fills the screen, about 345 tiles, which the game shows with another palette every 11 frames, some of the

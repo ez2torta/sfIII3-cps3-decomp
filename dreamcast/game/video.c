@@ -35,6 +35,7 @@ static u16 page_frame[GFX_PAGES];
 static u32 page_tick = 1;
 static u16 spare_page[GFX_SPARE];
 static u32 spare_used[GFX_SPARE];
+static u16 spare_hits[GFX_SPARE];      /* tiles read from it since it is there */
 
 static s32 frames = GFX_FRAMES; /* without those lent */
 
@@ -43,6 +44,11 @@ static s32 frames = GFX_FRAMES; /* without those lent */
 static u8 page_worth[GFX_PAGES];        /* 0: only passing by; 1: a fighter's that is hardly ever shown ... WORTHS - 1 */
 static const u8 worth_shift[WORTHS] = { 0, 1, 3, 5 };
 #define COMING 0xFFFFFFFF
+
+/* The spare pages are in video memory, which the processor reads slowly: to bring one back takes 5 ms on the console. A
+   tile made ready is read from there alone; what is read all over, graphics as they were and directories (the pages before
+   this one), is the last to go there. */
+static u32 blocks_page;
 
 static u32 page_age(u32 page, u32 used) {
     u32 age = page_tick - used;
@@ -55,6 +61,9 @@ static s32 oldest(const u16* page, const u32* used, s32 count) {
     u32 age, most = 0;
     for (i = 0; i < count; i++) {
         age = page_age(page[i], used[i]);
+        if (page == frame_page && page[i] < blocks_page && page_worth[page[i]] && age > 256 && age != COMING) {
+            age = (age - 257) / 16 + 257;
+        }
         if (age > most) {
             most = age;
             f = i;
@@ -70,6 +79,7 @@ static s32 frame_take(u32 page) {
         s = oldest(spare_page, spare_used, GFX_SPARE);
         spare_page[s] = frame_page[f];
         spare_used[s] = frame_used[f];
+        spare_hits[s] = 0;
         vb_spare_put(s, frame_mem[f]);
         page_frame[frame_page[f]] = NONE;
     }
@@ -147,6 +157,59 @@ static const u8* page_get(u32 page) {
     return frame_mem[page_frame[page]];
 }
 
+/* The same to read only a little of it: it may stay in the spare memory. */
+static const u8* page_look(u32 page) {
+    s32 s;
+    if (page_frame[page] == NONE && (s = spare_find(page)) >= 0) {
+        spare_used[s] = ++page_tick;
+        spare_hits[s] += spare_hits[s] < 1000;
+        video_stats.looks++;
+        return vb_spare_at(s);
+    }
+    return page_get(page);
+}
+
+/* In the time that a frame has left, those that are read again and again come back, a piece each time. 0: nothing to do. */
+#define PIECE 1024
+static s32 page_promote(void) {
+    static u8 swap[GFX_PAGE] ALIGN(32);
+    static u32 at;
+    static u16 page = NONE;
+    s32 s, i, f;
+    if (page != NONE && (page_frame[page] != NONE || (s = spare_find(page)) < 0)) {
+        page = NONE;            /* it has come by itself, or gone */
+    }
+    if (page == NONE) {
+        for (i = 0, s = -1; i < GFX_SPARE; i++) {
+            if (spare_page[i] != NONE && spare_hits[i] >= 24 && (s < 0 || spare_hits[i] > spare_hits[s])) {
+                s = i;
+            }
+        }
+        if (s < 0) {
+            return 0;
+        }
+        page = spare_page[s];
+        at = 0;
+    }
+    if (at < GFX_PAGE) {
+        const u32* from = (const u32*)(vb_spare_at(s) + at);
+        for (i = 0; i < PIECE / 4; i++) {
+            ((u32*)(swap + at))[i] = from[i];
+        }
+        at += PIECE;
+        return 1;
+    }
+    spare_page[s] = NONE;
+    spare_used[s] = spare_hits[s] = 0;
+    f = frame_take(page);
+    for (i = 0; i < GFX_PAGE / 4; i++) {
+        ((u32*)frame_mem[f])[i] = ((u32*)swap)[i];
+    }
+    video_stats.promoted++;
+    page = NONE;
+    return 1;
+}
+
 void video_preload(u32 first, u32 count) {
     u32 end = first + count, n;
     s32 s;
@@ -173,16 +236,39 @@ void video_preload(u32 first, u32 count) {
 #define PACKED_LISTS
 #include "packed.h"
 #define PACKED_BUDGET 250       /* pages: with more, the largest pairs waited for the disc in the fight. What does not fit goes by use, as other pages */
+/* the same with the stage. The largest pairs do without: in eight matches the disc was waited for in 50 pictures, 79 with 250 here */
+#define STAGE_BUDGET 215
+u32 stage_budget = STAGE_BUDGET;
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
+static u32 unpacked_used;               /* and of those that are not */
+static u32 stages_on;                   /* a bit for each stage */
+static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
+#define PACKED_STAGE 21                 /* the group of the first stage */
+
+/* the stages go first: a look at their range is enough for the rest */
+void packed_changed(void) {
+    u32 g, n = 0;
+    for (g = 0; g < 21; g++) {
+        if (stages_on >> g & 1) {
+            packed_groups[n++] = PACKED_STAGE + g;
+        }
+    }
+    for (g = 0; g < 21; g++) {
+        if (packed_on >> g & 1) {
+            packed_groups[n++] = g;
+        }
+    }
+    packed_groups[n] = 0xFF;
+}
 
 /* a fighter's graphics come packed if they fit beside the others' */
 static void packed_choose(u32 group) {
     if (packed_plan) {
         packed_plan = 0;
-        packed_on = packed_used = 0;
+        packed_on = packed_used = unpacked_used = stages_on = 0;
     }
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (packed_budget && !(packed_on & PACKED_COMMON)) {
@@ -193,7 +279,13 @@ static void packed_choose(u32 group) {
     if (!(packed_on >> group & 1) && packed_used + packed_size[group] <= packed_budget) {
         packed_on |= 1 << group;
         packed_used += packed_size[group];
+    } else if (!(packed_on >> group & 1)) {
+        const u16* p;
+        for (p = fighter_pages[group][0]; p[0]; p += 2) {
+            unpacked_used += p[1];
+        }
     }
+    packed_changed();
 }
 
 static const u16* pages_of(u32 group, u32 tier) {
@@ -201,8 +293,8 @@ static const u16* pages_of(u32 group, u32 tier) {
 }
 
 /* what most matches use: shadows, gauges, names; and hit marks, dust and sparks, which mktiles.py makes ready */
-static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 2, 1421, 4, 1433, 4, 1959, 4, 0 };
-static const u16 effect_pages[] = { 1399, 1, 1430, 2, 1450, 3, 1485, 2, 0 };
+static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 2, 1421, 4, 1433, 4, 1961, 2, 0 };
+static const u16 effect_pages[] = { 1399, 1, 1430, 2, 1450, 3, 1485, 2, 1959, 2, 0 };
 
 static const u16* effects(void) {
     return packed_on & PACKED_COMMON ? fighter_packed[20][0] : effect_pages;
@@ -331,6 +423,26 @@ void video_plan_fighter(u32 group) {
     for (i = 0; i < WORTHS - 1; i++) {
         video_plan_pages(pages_of(group, i), WORTHS - 1 - i);
     }
+}
+
+/* a stage: ready in part too if there is room after the fighters. raw: its pages if it is not */
+static const u16* stage_pages(u32 stage, const u16* raw) {
+    return stages_on >> stage & 1 ? fighter_packed[PACKED_STAGE + stage][0] : raw;
+}
+
+void video_plan_stage(u32 stage, const u16* raw) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (!(stages_on >> stage & 1) && packed_budget && packed_used + unpacked_used + packed_size[PACKED_STAGE + stage] <= stage_budget) {
+        stages_on |= 1 << stage;
+        packed_used += packed_size[PACKED_STAGE + stage];
+        packed_changed();
+    }
+#endif
+    video_plan_pages(stage_pages(stage, raw), WORTHS - 1);
+}
+
+s32 video_stage_ahead(u32 stage, const u16* raw, JOB* job) {
+    return video_pages_ahead(stage_pages(stage, raw), job);
 }
 
 /* What a tile needs is not there: it is asked for, and until it comes the screen keeps the frame before. The game and
@@ -544,7 +656,7 @@ s32 video_idle(void) {
             return 1;
         }
     }
-    return warm_shades();
+    return page_promote() || warm_shades();
 }
 
 void video_chr_dma(u32 ctrl, u32 dst, u32 src) {
@@ -634,23 +746,21 @@ static u32 block_tick;
 
 /* The record of a tile of a stream, if the stream is in the directory. 0: it is not; wait: a page is on its way. */
 static const u32* packed_record(const STREAM* s, u32 at, u32* wait) {
-    u32 g, on, low, high, mid, pos;
+    u32 g, low, high, mid, pos, key = s->src + (at >> 4);
+    const u8* on;
     const u32 *e, *block;
     *wait = 0;
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
     return 0;           /* the big endian bench unpacks them all */
 #endif
-    if (s->count > 16) {
-        return 0;
-    }
-    /* in the directory of each fighter that is on, two at most, and in that of the effects */
-    for (on = packed_on, g = 0; on; on >>= 1, g++) {
-        if (!(on & 1) || s->src < packed_range[g][0] || s->src > packed_range[g][1]) {
+    /* in the directory of the stage, in that of each fighter that is on, two at most, and in that of the effects */
+    for (on = packed_groups; (g = *on) != 0xFF; on++) {
+        if (key < packed_range[g][0] || key > packed_range[g][1]) {
             continue;
         }
         for (low = 0, high = packed_directory[g][1]; high - low > 1;) {
             mid = (low + high) / 2;
-            if (packed_keys[packed_directory[g][2] + mid] <= s->src) {
+            if (packed_keys[packed_directory[g][2] + mid] <= key) {
                 low = mid;
             } else {
                 high = mid;
@@ -661,16 +771,16 @@ static const u32* packed_record(const STREAM* s, u32 at, u32* wait) {
             *wait = 1;
             return 0;
         }
-        e = (const u32*)page_get(pos);
+        e = (const u32*)page_look(pos);
         for (low = 0, high = GFX_PAGE / 8; high - low > 1;) {
             mid = (low + high) / 2;
-            if (e[mid * 2] <= s->src) {
+            if (e[mid * 2] <= key) {
                 low = mid;
             } else {
                 high = mid;
             }
         }
-        if (e[low * 2] != s->src) {
+        if (e[low * 2] != key) {
             continue;
         }
         pos = e[low * 2 + 1];
@@ -678,9 +788,21 @@ static const u32* packed_record(const STREAM* s, u32 at, u32* wait) {
             *wait = 1;
             return 0;
         }
-        block = (const u32*)(page_get(pos / GFX_PAGE) + pos % GFX_PAGE);
+        block = (const u32*)(page_look(pos / GFX_PAGE) + pos % GFX_PAGE);
         if (block[0] == s->dict && block[1] == s->count) {
-            return block + ((const u16*)(block + 2))[at];
+            const u32* r = block + ((const u16*)(block + 2))[at & 15];
+            if (page_frame[pos / GFX_PAGE] == NONE) {       /* in video memory: it is read once */
+                static u32 copy[1 + 16 * 3] ALIGN(32);
+                u32 n = (r[0] & 3) == 0 ? 2 : (r[0] & 3) == 1 ? 5 : 1, i;
+                for (i = r[0] >> 16; i; i &= i - 1) {
+                    n += (r[0] & 3) + 1;
+                }
+                for (i = 0; i < n; i++) {
+                    copy[i] = r[i];
+                }
+                return copy;
+            }
+            return r;
         }
     }
     return 0;
@@ -1955,15 +2077,25 @@ static const SEGMENT* strip_get(const u16* m, u32 seed) {
         static const u8 nothing[256];
         u32 tile = m[i * 2] >> 1 & (TILES - 1), gx = (seed & 1 ? 15 - i : i) ^ (!(flips & 0x1000) == !(seed & 1) ? 0 : 15), gy = row & 15, n, d;
         const u8* p = nothing;
-        if (tile_stream[tile] != NONE && !(p = tile_pixels(tile))) {
-            return 0;           /* what was written goes unused, and the row is given again */
+        const u32* record = 0;
+        if (tile_stream[tile] != NONE) {
+            record = packed_record(&stream[tile_stream[tile]], tile - stream[tile_stream[tile]].first, &k);
+            if (k || (!record && !(p = tile_pixels(tile)))) {
+                return 0;       /* what was written goes unused, and the row is given again */
+            }
         }
         for (n = d = 0; n < 4; n++) {
             d |= (gy >> n & 1) << (2 * n) | (gx >> n & 1) << (2 * n + 1);
         }
-        vb_tile(row >> 4, d, p, bit[of[i]]);
-        for (k = 0, d = 0; k < 256; k++) {
-            d += p[k] != 0;
+        if (record) {
+            vb_tile_packed(row >> 4, d, record, bit[of[i]]);
+            d = *record >> 8 & 3;
+            d = d == TILE_SOLID ? 256 : d == TILE_HOLES;
+        } else {
+            vb_tile(row >> 4, d, p, bit[of[i]]);
+            for (k = 0, d = 0; k < 256; k++) {
+                d += p[k] != 0;
+            }
         }
         dots += d;
         any |= d;
@@ -2309,6 +2441,10 @@ s32 video_draw(void) {
 
 void video_init(void) {
     u32 i;
+    for (i = 0; i < sizeof(packed_directory) / sizeof(packed_directory[0]); i++) {
+        u32 end = packed_directory[i][0] + packed_directory[i][1];
+        blocks_page = end > blocks_page ? end : blocks_page;
+    }
     for (i = 0; i < GFX_FRAMES; i++) {
         frame_page[i] = NONE;
     }

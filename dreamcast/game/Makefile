@@ -127,7 +127,7 @@ $(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py
 	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $*
 
 # the graphics ROM and the fighters' tiles made ready in part; needs gcc (the decompressor)
-$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py fighters.h
+$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py fighters.h scenes.h
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)
 
 .PHONY: all prep cdi

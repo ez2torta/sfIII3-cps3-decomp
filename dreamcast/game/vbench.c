@@ -43,6 +43,10 @@ void vb_spare_put(u32 n, const u8* p) {
     memcpy(spare[n], p, GFX_PAGE);
 }
 
+const u8* vb_spare_at(u32 n) {
+    return spare[n];
+}
+
 void vb_spare_get(u32 n, u8* p) {
     memcpy(p, spare[n], GFX_PAGE);
 }

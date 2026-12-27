@@ -424,10 +424,10 @@ void plat_frame(void) {
             if (getenv("PICSUM")) {
                 fprintf(stderr, "PIC %u %08x\n", hw_frame, vbench_sum());
             }
-            fprintf(stderr, "VD %u G%d.%d.%d.%d differ %u far %u quads %u tiles %u unpacked %u palettes %u loads %u backs %u scanned %u evictions %u lost %u hidden %u\n", hw_frame,
+            fprintf(stderr, "VD %u G%d.%d.%d.%d differ %u far %u quads %u tiles %u unpacked %u palettes %u loads %u backs %u scanned %u looks %u promoted %u evictions %u lost %u hidden %u\n", hw_frame,
                     G_No0, G_No1, G_No2, G_No3, any, far, video_stats.quads, video_stats.tiles, video_stats.unpacked, video_stats.palettes, loads, backs,
-                    scanned, video_stats.atlas_evictions, video_stats.lost, video_stats.hidden);
-            video_stats.page_loads = video_stats.page_backs = video_stats.scanned = 0;
+                    scanned, video_stats.looks, video_stats.promoted, video_stats.atlas_evictions, video_stats.lost, video_stats.hidden);
+            video_stats.page_loads = video_stats.page_backs = video_stats.scanned = video_stats.looks = video_stats.promoted = 0;
         }
     }
     if (cmp_file) {
@@ -532,7 +532,12 @@ int main(int argc, char** argv) {
         if (!strcmp(getenv("PACKED"), "all")) {
             packed_budget = 100000;
             packed_on = 0x1FFFFF;
+            packed_changed();
         }
+    }
+    if (getenv("STAGEB")) {
+        extern u32 stage_budget;
+        stage_budget = atoi(getenv("STAGEB"));
     }
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));

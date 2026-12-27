@@ -27,6 +27,7 @@ typedef struct {
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
+#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -169,8 +170,13 @@ static void plan_video(void) {
         u32 what = plan[i] - 1;
         if (what >= FIGHTER) {
             video_plan_fighter(what - FIGHTER);
-        } else {
+        } else if (!IS_STAGE(what)) {
             video_plan_pages(scenes[what].pages, WORTHS - 1);
+        }
+    }
+    for (i = 0; i < PLAN && plan[i]; i++) {
+        if (IS_STAGE(plan[i] - 1u)) {
+            video_plan_stage(plan[i] - 1 - SCENE_STAGE, scenes[plan[i] - 1].pages);
         }
     }
 }
@@ -233,7 +239,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if (video_pages_ahead(scenes[n].pages, &job) || sound_codes_ahead(scenes[n].codes, &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(n - SCENE_STAGE, scenes[n].pages, &job) : video_pages_ahead(scenes[n].pages, &job)) || sound_codes_ahead(scenes[n].codes, &job)) {
             return 1;
         }
     }

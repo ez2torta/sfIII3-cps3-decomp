@@ -11,19 +11,23 @@ made ready in part, so that the console has little to do with them:
                          no holes; bits 16-31: which squares of 4x4 dots have something), its 4 or 16 colours, and the
                          dots of those squares in the order the PowerVR wants them
 
-After the fighters come the effects of every match, as one more. The blocks of each are together, those of the graphics that are used most first (../game/fighters.h says which).
+A transfer of more than 16 tiles has a block for each 16, and the nth is in the directory as n bytes further on.
+
+After the fighters come the effects of every match, as one more, and then the stages, one each. The blocks of each are together, those of the graphics that are used most first (../game/fighters.h says which).
 """
 import array, re, struct, sys
 from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
 
-PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS = 0x8000, 2048, 4096, 20, 0x600, 3
-GROUPS = FIGHTERS + 1               # and one for what every match uses
+PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 21
+GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage
 # pages of the ROM with the effects of every match: hit marks, dust, the sparks and beams of the super arts
 COMMON = {1399, 1430, 1431, 1450, 1451, 1452, 1485, 1486}
 # and of one fighter, among the patterns of the effects: the lightning of Makoto's
-OWN = {16: {876, 877}}
+# and the blades and flashes of Ibuki's
+OWN = {16: {876, 877}, 7: {1390, 1413}}
+KO = 0x209F880, 0x209F800, 0x14FF   # the rays behind the K.O. (akebono_initialize): source, dictionary, size
 gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
 order = twiddle_order(4)            # as twiddle[] in dc.c
 
@@ -98,10 +102,52 @@ for cg in range(FIGHTERS * NUMBERS, 0x10000):
                     gfx.dec6(src, p[3], count * 256)
                 except ValueError:
                     continue
-                taken[ofs] = (0 if g == FIGHTERS else 1, ofs, src, p[3], count, dictionary)
+                taken[ofs] = (0 if g in (FIGHTERS, 7) else 1, ofs, src, p[3], count, dictionary)
+
+
+def add_long(taken, src, prep, size):
+    ofs = (src << 1) - 0x400000
+    taken[ofs] = (0, ofs, src, prep, (size + 16) // 16, (prep << 1) - 0x400000)
+
+
+add_long(transfers[FIGHTERS], *KO)
+
+# the stages: the one transfer of each one's background, and the patterns that are in its pages of the graphics
+text = (REPO / "data" / "bg000_tbl.c").read_text(encoding="latin1")
+text = text[text.index("const BG_GFX bg_gfx_tbl"):]
+background = [[int(n, 0) for n in m] for m in re.findall(r"\{ (\w+), (\w+), (\w+), 1 \}", text[:text.index("\n};")])]
+text = (REPO / "data" / "bg_data.c").read_text(encoding="latin1")
+index = re.findall(r"\{ (\d+), \d+, \d+ \}", text[text.index("const s16 bg_index_tbl["):])
+stage_pages = []
+for n, runs_text in re.findall(r"\[SCENE_STAGE \+ (\d+)\] = \{ \(const u16\[\]\)\{([^}]*)\}", (REPO / "dreamcast" / "game" / "scenes.h").read_text()):
+    v = [int(p) for p in runs_text.split(",") if p.strip()]
+    stage_pages.append({p for a, b in zip(v[0:-1:2], v[1:-1:2]) for p in range(a, a + b)})
+    prep, size, src = background[int(index[int(n)])]
+    transfers.append({})
+    add_long(transfers[-1], src, prep, size)
+assert len(stage_pages) == STAGES
+for cg in range(FIGHTERS * NUMBERS, 0x10000):
+    p = gfx.pattern(cg)
+    for src, size, _ in p[4] if p else ():
+        ofs = (src << 1) - 0x400000
+        for g, pages_here in enumerate(stage_pages, FIGHTERS + 1):
+            if ofs // PAGE in pages_here and ofs not in transfers[g]:
+                try:
+                    gfx.dec6(src, p[3], (size + 16) // 16 * 256)
+                except ValueError:
+                    continue
+                add_long(transfers[g], src, p[3], size)
+
+# what is left to read of each stage's pages: those that none of its transfers touches
+stage_left = []
+for g, pages_here in enumerate(stage_pages, FIGHTERS + 1):
+    left = set(pages_here)
+    for _, ofs, src, prep, count, dictionary in transfers[g].values():
+        left -= set(range(ofs // PAGE, (ofs + gfx.dec6(src, prep, count * 256)[2] - 1) // PAGE + 1)) | {dictionary // PAGE}
+    stage_left.append(sorted(left))
 transfers = [sorted(taken.values()) for taken in transfers]
 
-directory_count = [(len(mine) + ENTRIES - 1) // ENTRIES for mine in transfers]
+directory_count = [(sum((t[4] + 15) // 16 for t in mine) + ENTRIES - 1) // ENTRIES for mine in transfers]
 directory_first = [ROM_PAGES + sum(directory_count[:g]) for g in range(GROUPS)]
 blocks_first = ROM_PAGES + sum(directory_count)
 blocks, directory, keys = bytearray(), bytearray(), []
@@ -111,22 +157,31 @@ for g, mine in enumerate(transfers):
     for tier in range(TIERS):
         blocks += bytes(-len(blocks) % PAGE)
         start = len(blocks) // PAGE
+        room = []                   # of the pages of this tier so far: a block goes to the first where it fits
         for t, ofs, src, prep, count, dictionary in mine:
             if t != tier:
                 continue
-            data = gfx.dec6(src, prep, count * 256)[0]
-            recs = [record(bytes(data[i * 256:(i + 1) * 256])) for i in range(count)]
-            head = 8 + 2 * (count + (count & 1))
-            offs, at = [], head
-            for r in recs:
-                offs.append(at // 4)
-                at += len(r)
-            block = struct.pack("<II", dictionary, count) + struct.pack(f"<{count}H", *offs)
-            block += bytes(head - len(block)) + b"".join(recs)
-            if len(blocks) % PAGE + len(block) > PAGE:
-                blocks += bytes(-len(blocks) % PAGE)
-            where[ofs] = blocks_first * PAGE + len(blocks)
-            blocks += block
+            data, _, used = gfx.dec6(src, prep, count * 256)
+            assert (count - 1) // 16 < used
+            for part in range(0, count, 16):
+                here = min(16, count - part)
+                recs = [record(bytes(data[i * 256:(i + 1) * 256])) for i in range(part, part + here)]
+                head = 8 + 2 * (here + (here & 1))
+                offs, at = [], head
+                for r in recs:
+                    offs.append(at // 4)
+                    at += len(r)
+                block = struct.pack("<II", dictionary, count) + struct.pack(f"<{here}H", *offs)
+                block += bytes(head - len(block)) + b"".join(recs)
+                n = next((n for n, free in enumerate(room) if free >= len(block)), len(room))
+                if n == len(room):
+                    room.append(PAGE)
+                    blocks += bytes(PAGE)
+                at = (start + n + 1) * PAGE - room[n]
+                room[n] -= len(block)
+                assert ofs + part // 16 not in where
+                where[ofs + part // 16] = blocks_first * PAGE + at
+                blocks[at:at + len(block)] = block
         end = (len(blocks) + PAGE - 1) // PAGE
         runs[g][tier] = [(blocks_first + start, end - start)] if end > start else []
     mine_keys = sorted(where)
@@ -135,6 +190,8 @@ for g, mine in enumerate(transfers):
     directory += section + b"\xff" * (directory_count[g] * PAGE - len(section))
     runs[g][0].append((directory_first[g], directory_count[g]))     # it comes with what is used most
 blocks += bytes(-len(blocks) % PAGE)
+for g, left in enumerate(stage_left, FIGHTERS + 1):
+    runs[g][0] += [(p, 1) for p in left]
 
 data = gfx.rom + bytes(directory) + bytes(blocks)
 pages = len(data) // PAGE
@@ -150,13 +207,14 @@ firsts = [k[i] for k in keys for i in range(0, len(k), ENTRIES)]
 h = ["/* made by ../tools/mktiles.py */", f"#define GFX_PAGES {pages}          /* of gfx.bin */", "#ifdef PACKED_LISTS",
      "static const u32 packed_keys[] = {      /* the first of each page of the directories */",
      "    " + " ".join(f"{k:#x}," for k in firsts), "};",
-     "/* for each fighter, and for the effects of every match: the first page of its directory, how many, and where their first keys are */",
-     "static const u16 packed_directory[21][3] = {",
+     "/* for each fighter, for the effects of every match, and for each stage: the first page of its directory, how many, and where their first keys are */",
+     f"static const u16 packed_directory[{GROUPS}][3] = {{",
      "    " + " ".join(f"{{ {directory_first[g]}, {directory_count[g]}, {sum(directory_count[:g])} }}," for g in range(GROUPS)), "};",
-     "/* where its transfers are in the graphics, and the pages of its blocks that are used in matches */",
-     "static const u32 packed_range[21][2] = {", "    " + " ".join(f"{{ {k[0]:#x}, {k[-1]:#x} }}," for k in keys), "};",
-     "static const u16 packed_size[21] = {", "    " + " ".join(f"{sum(b for r in runs[g][:2] for a, b in r)}," for g in range(GROUPS)), "};",
-     "static const u16* const fighter_packed[21][WORTHS - 1] = {"]
+     "/* where its transfers are in the graphics, and the pages of its blocks that are used in matches; of a stage, how many more they are */",
+     f"static const u32 packed_range[{GROUPS}][2] = {{", "    " + " ".join(f"{{ {k[0]:#x}, {k[-1]:#x} }}," for k in keys), "};",
+     f"static const u16 packed_size[{GROUPS}] = {{", "    " + " ".join(
+         f"{sum(b for r in runs[g][:2] for a, b in r) - (len(stage_pages[g - FIGHTERS - 1]) if g > FIGHTERS else 0)}," for g in range(GROUPS)), "};",
+     f"static const u16* const fighter_packed[{GROUPS}][WORTHS - 1] = {{"]
 for g in range(GROUPS):
     h.append("    { " + ", ".join("(const u16[]){ " + "".join(f"{a}, {b}, " for a, b in r) + "0 }" for r in runs[g]) + " },")
 h += ["};", "#endif", ""]

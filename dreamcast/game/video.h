@@ -37,7 +37,7 @@ s32 video_idle(void);                           /* a little work ahead (0.5 ms);
 s32 plat_time_up(void);                         /* the frame's time for unpacking is over */
 
 typedef struct {
-    u32 page_loads, page_backs, unpacked, scanned, tiles, palettes, quads, atlas_evictions, lost, hidden;
+    u32 page_loads, page_backs, looks, promoted, unpacked, scanned, tiles, palettes, quads, atlas_evictions, lost, hidden;
     u32 no_time, no_page, page;     /* pictures left for the next frame since the start, by why; the last page that was missing */
 } VIDEO_STATS;
 extern VIDEO_STATS video_stats;                 /* of the last frame, plus the loads since the one before */
@@ -49,6 +49,7 @@ void plat_page_check(u32 page, const u8* data);  /* and this: stops if it is not
 void vb_page_read(u32 page, u32 count, u8* const* dst);
 void vb_spare_put(u32 n, const u8* page);
 void vb_spare_get(u32 n, u8* page);
+const u8* vb_spare_at(u32 n);           /* to read it there, slowly */
 void vb_begin(u32 zoom_x, u32 zoom_y, u16 back);         /* zoom: 64 is 1:1, less shows less, larger */
 void vb_tile(u32 atlas, u32 n, const u8* pixels, u32 sub);              /* 256 colours of 0-63, for palette sub */
 void vb_palette(u32 atlas, u32 sub, const u16* colours);                /* 64, 0BGR */
@@ -68,6 +69,7 @@ void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub);
 /* the pages of its packed tiles that a match may keep: a fighter beyond that is unpacked from the graphics as before */
 extern u32 packed_budget;
 extern u32 packed_on;           /* a bit for each fighter, and one for the effects of every match */
+void packed_changed(void);      /* after changing it */
 extern u32 strips_off;          /* 1: the backgrounds tile by tile */
 
 /* the 256 dots of a record, in the order of the PowerVR */

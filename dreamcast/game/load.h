@@ -33,6 +33,8 @@ s32 sound_codes_ahead(const u16* codes, JOB* job);
 void video_plan(void);                  /* a new plan; then what it has, to know what to keep when not all fits */
 void video_plan_pages(const u16* runs, u32 worth);
 void video_plan_fighter(u32 group);
+void video_plan_stage(u32 stage, const u16* raw);       /* after the fighters; raw: its pages of the graphics as they were */
+s32 video_stage_ahead(u32 stage, const u16* raw, JOB* job);
 s32 video_missing(JOB* job);            /* the graphics that the screen is waiting for */
 s32 sound_missing(JOB* job);            /* the sound effects that the game has asked for already */
 

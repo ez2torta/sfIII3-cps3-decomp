@@ -344,6 +344,10 @@ void vb_spare_put(u32 n, const u8* page) {
 #endif
 }
 
+const u8* vb_spare_at(u32 n) {
+    return (const u8*)((u32)spare_mem + n * GFX_PAGE);
+}
+
 void vb_spare_get(u32 n, u8* page) {
     const volatile u32* s = (const volatile u32*)((u32)spare_mem + n * GFX_PAGE);
     u32* d = (u32*)page;
@@ -1165,16 +1169,29 @@ static u32 last;
 static u32 skipped;
 
 
-/* since then: the drawing itself, which takes as long as the last one, must still end in the same frame */
+/* Since then. The PowerVR starts with a picture as soon as it has it, if the one before is on the screen, and that one is
+ * shown at the next blank: so a picture may be sent after the frame's end, as long as the PowerVR has finished it by the end
+ * of the next. The frame after begins late, and makes up for it, as most take a third of their time. */
+static u32 gpu_us = 10000;      /* the longest of late */
 s32 plat_time_up(void) {
-    u32 limit = 15900 - drawing_us;
-    return timer_us_gettime64() - vblank > (limit > 11500 ? 11500 : limit);
+    s32 limit = 15900 - (s32)drawing_us, more = 2 * 16683 - 1700 - (s32)gpu_us - (s32)drawing_us;
+    limit = limit > 11500 ? 11500 : limit;
+    more = more > 20500 ? 20500 : more;
+    return (int64_t)(timer_us_gettime64() - vblank) > (more > limit ? more : limit);
+}
+
+static void gpu_time(void) {
+    pvr_stats_t st;
+    u32 us;
+    pvr_get_stats(&st);
+    us = st.rnd_last_time / 1000;
+    gpu_us = us > gpu_us ? us : gpu_us - (gpu_us - us) / 32;
 }
 
 #define TOUCH_US 11000          /* after the vertical blank, which starts the drawing of the frame before */
 
 void plat_vblank_wait(void) {
-    s32 touched = 0;
+    s32 touched = 0, late = (u32)pvr_get_vbl_count() != last;
     frame_us = timer_us_gettime64() - frame_start;
     while ((u32)pvr_get_vbl_count() == last) {  /* the time left goes to the disc; a late frame does not wait again */
         if (!touched && timer_us_gettime64() - vblank > TOUCH_US) {
@@ -1199,8 +1216,11 @@ void plat_vblank_wait(void) {
     if (sound_waited || (u32)pvr_get_vbl_count() - last > BEHIND) {
         sound_waited = 0;
         last = pvr_get_vbl_count();
+        late = 0;
     }
-    vblank = timer_us_gettime64();
+    /* a frame that begins late has its blank behind it, one period after the last */
+    vblank = late ? vblank + 16683 : timer_us_gettime64();
+    gpu_time();
 }
 
 void plat_frame(void) {
