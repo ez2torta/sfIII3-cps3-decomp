@@ -13,10 +13,11 @@ s32 force_hands_off;
 s32 force_stage = -1;          /* the matches are there */
 s32 force_pair[2];             /* and between these, if not 0 */
 s32 force_super;               /* 1 to 3: player 1 has this super art, always ready, and nobody loses health */
+u32 force_ko;                  /* but from this frame on player 2 has next to none, if not 0: to see a K.O. by a super art */
 
 void force_frame(void) {
     if (force_stage >= 0 && G_No0 == G0_GAME && (G_No1 == G1_SELECT || G_No1 == G1_NEXT_CPU)) {
-        bg_w.stage = force_stage;
+        bg_w.stage = Battle_Country = force_stage;    /* the player select puts Battle_Country in bg_w.stage */
     }
     if (force_pair[0] && G_No0 == G0_GAME && (G_No1 == G1_SELECT || G_No1 == G1_NEXT_CPU)) {
         My_char[0] = force_pair[0];
@@ -28,7 +29,12 @@ void force_frame(void) {
             if (super_arts[0].store == 0 && super_arts[0].gauge.s.h < super_arts[0].gauge_len - 1) {
                 super_arts[0].gauge.s.h = super_arts[0].gauge_len - 1;
             }
-            plw[0].wu.vital_new = plw[1].wu.vital_new = 160;
+            plw[0].wu.vital_new = 160;
+            if (!force_ko || hw_frame < force_ko) {
+                plw[1].wu.vital_new = 160;
+            } else if (plw[1].wu.vital_new > 1) {
+                plw[1].wu.vital_new = 1;
+            }
         }
     }
     if (force_fight < 0) {

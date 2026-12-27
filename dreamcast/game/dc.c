@@ -9,6 +9,7 @@
 #include <kos.h>
 #include <dc/minifont.h>
 #include <malloc.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@ typedef unsigned int u32;
 #include "video.h"
 #include "sound.h"
 #include "load.h"
+#include "menu.h"
 
 extern s16 G_No0, G_No1, G_No2, G_No3;
 
@@ -75,6 +77,60 @@ void plat_warn(const char* what, u32 value) {
     printf("frame %u: %s (%x)\n", hw_frame, what, value);
 }
 
+/* A fault of the processor, on a console, would leave the last picture on the screen as if the game had stopped to
+ * wait: say what and where instead. A photo of it with the game's ELF (sh-elf-addr2line) finds the line. */
+static char crash_text[3][48];
+static void crash_screen(void) {
+    s32 i;
+    pvr_shutdown();
+    vid_set_mode(DM_640x480, PM_RGB565);
+    vid_clear(64, 0, 0);
+    for (i = 0; i < 3; i++) {
+        bfont_draw_str(vram_s + 640 * (48 + 24 * i) + 40, 640, 1, crash_text[i]);
+    }
+    for (;;) {
+        thd_sleep(1000);
+    }
+}
+
+/* the exception only notes what happened and returns to crash_screen, which can then draw as any code */
+static void crashed(irq_t code, irq_context_t* context, void* data) {
+    snprintf(crash_text[0], 48, "ERROR %03x frame %u", (u32)code, hw_frame);
+    snprintf(crash_text[1], 48, "pc %08x pr %08x", (u32)context->pc, (u32)context->pr);
+    snprintf(crash_text[2], 48, "address %08x", *(volatile u32*)0xFF00000C);
+    printf("FATAL %s, %s, %s\n", crash_text[0], crash_text[1], crash_text[2]);
+    context->pc = (u32)crash_screen;
+}
+
+static void crashes_show(void) {
+    static const irq_t codes[] = { EXC_DATA_ADDRESS_READ, EXC_DATA_ADDRESS_WRITE, EXC_ILLEGAL_INSTR, EXC_SLOT_ILLEGAL_INSTR };
+    u32 i;
+    for (i = 0; i < sizeof(codes) / sizeof(*codes); i++) {
+        irq_set_handler(codes[i], crashed, 0);
+    }
+}
+
+#ifdef ALIGNCHECK
+/* ALIGNCHECK=1: every access of the game is checked, to find in Flycast what would stop a console */
+void __ubsan_handle_type_mismatch_v1(struct { const char* file; u32 line, col; void* type; u8 log_align, kind; }* at, u32 address) {
+    static void* seen[512];
+    static u32 n;
+    u32 i;
+    if (!address || !(address & ((1u << at->log_align) - 1))) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (seen[i] == at) {
+            return;
+        }
+    }
+    if (n < 512) {
+        seen[n++] = at;
+        printf("UNALIGNED %s:%u:%u %u bytes at %x frame %u\n", at->file, at->line, at->col, 1u << at->log_align, address, hw_frame);
+    }
+}
+#endif
+
 /* ---- check sums, as host.c has them */
 
 static u32 dma_sum = 1, dma_count;
@@ -116,8 +172,14 @@ void plat_color_dma(u32 src, u32 dst, u32 count, u32 fade) {
 #define VQ_SIZE (VQ_BOOK + 65536)
 static pvr_ptr_t atlas_mem, char_mem, spare_mem;
 static u32 last_state;
+/* those of the atlases and of the text's palettes never change: they are made once */
+static pvr_sprite_hdr_t atlas_hdr[2][ATLASES], char_hdr[32];
+static u32 layer;                   /* the list that is open: PVR_LIST_OP_POLY or PVR_LIST_PT_POLY */
+static s32 list_open;
+static void headers_init(void);
 static u8 twiddle[256];
 static float scale_x, scale_y;
+static float across = 1;    /* from the 1280 columns that positions are given in to those that are drawn */
 static pvr_dr_state_t dr;
 static u32 wait_us, draw_us, draw_max, draw_sum, tiles_max;
 static u32 drawing_us = 5000;   /* the last picture, without the preparing */
@@ -133,12 +195,11 @@ static inline u32 argb(u32 c) {
 
 /* The game's 384x224 on the screen. Lines are never resampled, unless the picture fills the screen: one for one in 240p,
  * two for one in 480i (so both fields are the same picture, and it does not flicker) and 480p. Across there is no whole
- * scale to 4:3: the PowerVR draws 1280 pixels and averages them in pairs, which hides the uneven widths. */
+ * scale to 4:3. The menu chooses: 640 pixels drawn, where some columns of the game are wider than others, or 1280 averaged
+ * in pairs, which hides that but takes the console twice the time to draw: 24 ms a picture in a fight, against 13. */
 enum { SIZE_4_3, SIZE_WIDE, SIZE_FULL, SIZES };
-#ifndef VIDEO
-#define VIDEO 0                 /* for tests: bits 0-3 1: 480i on a TV, bits 4-7 size, bit 8 scanlines */
-#endif
-static s32 lines_out, size_now = VIDEO >> 4 & 15, scanlines = VIDEO >> 8 & 1;
+/* VIDEO=n, for tests: bits 0-3 1: 480i on a TV, bits 4-7 size, bit 8 scanlines */
+static s32 lines_out, size_now, scanlines;
 static float pic_x, pic_y, pic_w, pic_h;
 static pvr_ptr_t scan_mem;
 
@@ -147,53 +208,90 @@ static void picture_size(void) {
      * the points where the PowerVR looks at a texture, which could then show the tile next to it as a thin line */
     pic_w = size_now == SIZE_4_3 ? 1200 : 1280;
     pic_h = size_now == SIZE_FULL ? lines_out : lines_out / 240 * 224;
-    pic_x = (1280 - pic_w) / 2 + (size_now == SIZE_4_3 ? 1 / 16.0f : 0);
-    pic_y = (lines_out - pic_h) / 2;
+    pic_x = (1280 - pic_w) / 2 + (size_now == SIZE_4_3 ? 1 / 16.0f : 0) + setup.move_x * 2;
+    pic_y = (lines_out - pic_h) / 2 + setup.move_y;
 }
 
-/* A VGA cable gives 480p. A television gives 240p, or 480i when B is held as the game starts. */
-static void video_mode(void) {
-    s32 il = VIDEO & 15;
-    maple_device_t* dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
-    u32 held = c ? c->buttons : 0, total = 528;
+/* A VGA cable gives 480p. A television gives 240p, or 480i. */
+void video_mode(s32 arcade_hz) {
+    u32 total = 528;
     if (vid_check_cable() == CT_VGA) {
         lines_out = 480;
         vid_set_mode(DM_640x480, PM_RGB565);
+    } else if (setup.interlace) {
+        lines_out = 480;
+        total = 527;                    /* odd, or it would not be interlaced: 59.71 Hz */
+        vid_set_mode(DM_640x480_NTSC_IL, PM_RGB565);
     } else {
-        if (il || held & CONT_B) {
-            lines_out = 480;
-            total = 527;                /* odd, or it would not be interlaced: 59.71 Hz */
-            vid_set_mode(DM_640x480_NTSC_IL, PM_RGB565);
-        } else {
-            vid_mode_t m = vid_builtin[DM_320x240_NTSC];
-            lines_out = 240;
-            total = 264;
-            m.width = 640;
-            m.flags &= ~VID_PIXELDOUBLE;
-            m.pm = PM_RGB565;
-            m.bitmapy = 18;         /* as in 480i: from 24, 240 lines go past the 262 of the signal */
-            m.bordery1 = 18;
-            m.bordery2 = 258;
-            vid_set_mode_ex(&m);
-        }
+        vid_mode_t m = vid_builtin[DM_320x240_NTSC];
+        lines_out = 240;
+        total = 264;
+        m.width = 640;
+        m.flags &= ~VID_PIXELDOUBLE;
+        m.pm = PM_RGB565;
+        m.bitmapy = 18;                 /* as in 480i: from 24, 240 lines go past the 262 of the signal */
+        m.bordery1 = 18;
+        m.bordery2 = 258;
+        vid_set_mode_ex(&m);
     }
     /* The arcade draws 59.60 pictures a second, not 59.94, and the game and its music go by them. A few more lines after
-     * the picture give 27 MHz / 858 / 528 = 59.5996 Hz. A at the start keeps the standard signal, for a screen that
-     * does not take it. */
-    if (!(held & CONT_A)) {
+     * the picture give 27 MHz / 858 / 528 = 59.5996 Hz. Not every screen or converter takes that. */
+    if (arcade_hz) {
         PVR_SET(PVR_SCAN_CLK, (total - 1) << 16 | 857);
     }
-    printf("BOOT video %d lines, cable %d\n", (int)lines_out, vid_check_cable());
+    printf("BOOT video %d lines, cable %d, arcade rate %d\n", (int)lines_out, vid_check_cable(), (int)arcade_hz);
+}
+
+/* the menu, and what it chose; the builds for tests go straight to the game */
+static void settings(void) {
+#if defined(SCRIPT) || defined(FORCE) || defined(VIDEO)
+    menu_defaults();
+#ifdef VIDEO
+    setup.interlace = (VIDEO & 15) != 0;
+    setup.size = VIDEO >> 4 & 15;
+    setup.scanlines = VIDEO >> 8 & 1 ? 2 : 0;
+#endif
+    video_mode(0);
+#else
+    menu_run();
+#endif
+    size_now = setup.size;
+    scanlines = setup.scanlines;
+    sound_lower = setup.volume == 3 ? 32 : setup.volume == 2 ? 16 : setup.volume == 1 ? 7 : 0;
+    memcpy(hw_setting, setup.game, sizeof(hw_setting));
+    strips_off = setup.whole_tiles;
+    if (setup.old_packing) {
+        packed_budget = 0;
+    }
     picture_size();
 }
 
+static void scanlines_load(void) {
+    static u16 scan[64] __attribute__((aligned(32)));
+    s32 i;
+    for (i = 0; i < 64; i++) {
+        /* every second line darker: at 3/4, 1/2 or 1/4 of its light */
+        scan[i] = i & 8 ? scanlines == 1 ? 0xC618 : scanlines == 3 ? 0x4208 : 0x8410 : 0xFFFF;
+    }
+    pvr_txr_load(scan, scan_mem, 128);
+}
+
+/* A vertex buffer or a table of tiles that overflows leaves the PowerVR waiting for ever: no more pictures, while the
+ * game goes on, one frame each 100 ms. So quads stop before the end of the buffer, and if it happens all the same, the
+ * screen says where it was */
+static u32 quads_room, quads_sent, quads_cut, stuck;
+
 static void picture_init(void) {
     static pvr_init_params_t params = {
-        { PVR_BINSIZE_0, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_16 }, 384 * 1024, 0, 1, 0, 2, 0
+        { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_16 }, 384 * 1024, 0, 1, 0, 2, 0
     };
-    static u16 scan[64] __attribute__((aligned(32)));
     s32 i, b;
+    params.fsaa_enabled = setup.smooth;
+    params.opb_sizes[0] = setup.smooth ? PVR_BINSIZE_0 : PVR_BINSIZE_16;
+    across = setup.smooth ? 1 : 0.5f;
+    /* a quad takes 76 bytes of the vertex buffer. 1280 across has no video memory left for a bigger one */
+    params.vertex_buf_size = setup.smooth ? 384 * 1024 : 432 * 1024;
+    quads_room = params.vertex_buf_size / 80;
     pvr_init(&params);
     pvr_set_pal_format(PVR_PAL_ARGB1555);
     for (i = 0; i < 256; i++) {
@@ -208,14 +306,12 @@ static void picture_init(void) {
     char_mem = pvr_mem_malloc(512 * 32);
     spare_mem = pvr_mem_malloc(GFX_SPARE * GFX_PAGE);
     scan_mem = pvr_mem_malloc(128);
-    for (i = 0; i < 64; i++) {
-        scan[i] = i & 8 ? 0x8410 : 0xFFFF;      /* every second line at half its light */
-    }
     printf("BOOT video memory free %u, atlases at %p\n", (u32)pvr_mem_available(), atlas_mem);
     if (!atlas_mem || !char_mem || !spare_mem || !scan_mem) {
         plat_fatal("video memory");
     }
-    pvr_txr_load(scan, scan_mem, 128);
+    headers_init();
+    scanlines_load();
 }
 
 #ifdef DIAG
@@ -223,7 +319,8 @@ static void picture_init(void) {
  * counts are shown over the picture. For machines that cannot be watched from here. */
 extern const u32 diag_sums[];
 __asm__("   .section .rodata\n   .balign 4\n_diag_sums:\n   .incbin \"" DIAG_SUMS "\"\n   .text\n");
-static struct { u32 disc, disc_bad, disc_twice, wave, wave_bad, reg, reg_bad, tile, tile_bad, pal, pal_bad, spare, spare_bad, first; } diag;
+static struct { u32 disc, disc_bad, disc_twice, wave, wave_bad, reg, reg_bad, tile, tile_bad, pal, pal_bad, spare, spare_bad, first;     u32 packed;
+} diag;
 static u32 spare_sum[GFX_SPARE];
 static u32 diag_sum(const volatile u32* p) {
     u32 i, s = 0;
@@ -315,6 +412,53 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
 #endif
 }
 
+/* the same from a record of the packed tiles, straight into video memory: a table for each form */
+void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub) {
+    u32 bank = sub * 0x40404040u, head = *record++, form = head & 3, there = head >> 16, i;
+    u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + VQ_BOOK + n * 256) & 0x7FFFFF)));
+    const u8* c = (const u8*)record;
+    atlas_stale[a] = 3;
+    record += form == 0 ? 1 : form == 1 ? 4 : 0;
+    /* sixteen squares of 4x4 dots, two to a store queue */
+    for (i = 0; i < 16; i++, q += 4, there >>= 1) {
+        if (!(there & 1)) {
+            q[0] = q[1] = q[2] = q[3] = bank;
+        } else if (form == 1) {
+#define FOUR(v) (c[(v) & 15] | c[(v) >> 4 & 15] << 8 | c[(v) >> 8 & 15] << 16 | c[(v) >> 12 & 15] << 24 | bank)
+            u32 v = record[0], w = record[1];
+            record += 2;
+            q[0] = FOUR(v); q[1] = FOUR(v >> 16); q[2] = FOUR(w); q[3] = FOUR(w >> 16);
+        } else if (form == 0) {
+#define TWO(v) (c[(v) & 3] | c[(v) >> 2 & 3] << 8 | c[(v) >> 4 & 3] << 16 | c[(v) >> 6 & 3] << 24 | bank)
+            u32 v = *record++;
+            q[0] = TWO(v); q[1] = TWO(v >> 8); q[2] = TWO(v >> 16); q[3] = TWO(v >> 24);
+        } else {
+#define SIX(v) (((v) & 63) | ((v) >> 6 & 63) << 8 | ((v) >> 12 & 63) << 16 | ((v) >> 18 & 63) << 24 | bank)
+            u32 x = record[0], y = record[1], z = record[2];
+            record += 3;
+            q[0] = SIX(x); q[1] = SIX(x >> 24 | y << 8); q[2] = SIX(y >> 16 | z << 16); q[3] = SIX(z >> 8);
+        }
+        if (i & 1) {
+            sq_flush(q - 4);
+        }
+    }
+    sq_unlock();
+#ifdef DIAG
+    {
+        /* what video memory has, against the same record unpacked the slow way */
+        static u8 want[256];
+        const volatile u32* v = (const volatile u32*)(atlas_at(a) + VQ_BOOK + n * 256);
+        u32 k;
+        packed_dots((const u32*)c - 1, want);
+        for (k = 0; k < 64 && v[k] == ((want[k * 4] | want[k * 4 + 1] << 8 | want[k * 4 + 2] << 16 | (u32)want[k * 4 + 3] << 24) | bank); k++) {
+        }
+        diag.tile++;
+        diag.packed++;
+        if (k < 64) diag_bad(&diag.tile_bad);
+    }
+#endif
+}
+
 void vb_palette(u32 a, u32 sub, const u16* c) {
     atlas_stale[a] = 3;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + sub * 512) & 0x7FFFFF)));
@@ -342,40 +486,107 @@ void vb_palette(u32 a, u32 sub, const u16* c) {
 
 void vb_begin(u32 zx, u32 zy, u16 back) {
     draw_start = timer_us_gettime64();
-    pvr_wait_ready();
+    if (pvr_wait_ready() < 0) {
+        if (++stuck == 20) {
+            snprintf(crash_text[0], 48, "GPU STUCK frame %u quads %u cut %u", hw_frame, quads_sent, quads_cut);
+            snprintf(crash_text[1], 48, "vertex %x %x %x", (u32)PVR_GET(PVR_TA_VERTBUF_START), (u32)PVR_GET(PVR_TA_VERTBUF_POS), (u32)PVR_GET(PVR_TA_VERTBUF_END));
+            snprintf(crash_text[2], 48, "tables %x %x %x", (u32)PVR_GET(PVR_TA_OPB_START), (u32)PVR_GET(PVR_TA_OPB_POS) << 2, (u32)PVR_GET(PVR_TA_OPB_END));
+            printf("FATAL %s, %s, %s\n", crash_text[0], crash_text[1], crash_text[2]);
+            crash_screen();
+        }
+    } else {
+        stuck = 0;
+    }
     wait_us = timer_us_gettime64() - draw_start;
+    quads_sent = 0;
     scale_x = pic_w / 384.0f * 64.0f / zx;
     scale_y = pic_h / 224.0f * 64.0f / zy;
     last_state = ~0u;
     pvr_set_bg_color((back & 31) / 31.0f, (back >> 5 & 31) / 31.0f, (back >> 10 & 31) / 31.0f);
     pvr_scene_begin();
-    pvr_list_begin(PVR_LIST_PT_POLY);
-    pvr_dr_init(&dr);
+    list_open = 0;
 }
 
-static void header(u32 state, u32 list, u32 format, u32 size, u32 mem) {
+static void header_make(pvr_sprite_hdr_t* hdr, u32 list, u32 format, u32 size, u32 mem) {
     pvr_sprite_cxt_t cx;
-    pvr_sprite_hdr_t hdr, *out;
-    if (state == last_state) {
-        return;
-    }
-    last_state = state;
     pvr_sprite_cxt_txr(&cx, list, format, size, size, (pvr_ptr_t)mem, PVR_FILTER_NONE);
     cx.gen.culling = PVR_CULLING_NONE;
+    if (list == PVR_LIST_OP_POLY) {
+        cx.depth.comparison = PVR_DEPTHCMP_GEQUAL;  /* as in the punch through list: of two at one depth, the later */
+    }
     if (list == PVR_LIST_TR_POLY) {
         cx.blend.src = PVR_BLEND_DESTCOLOR;     /* the scanlines: the picture times the texture */
         cx.blend.dst = PVR_BLEND_ZERO;
     }
-    pvr_sprite_compile(&hdr, &cx);
-    out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
-    *out = hdr;
+    pvr_sprite_compile(hdr, &cx);
+}
+
+static void header_send(const pvr_sprite_hdr_t* hdr) {
+    pvr_sprite_hdr_t* out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
+    *out = *hdr;
     pvr_dr_commit(out);
+}
+
+static void header(u32 state, u32 list, u32 format, u32 size, u32 mem) {
+    pvr_sprite_hdr_t hdr;
+    if (state == last_state) {
+        return;
+    }
+    last_state = state;
+    header_make(&hdr, list, format, size, mem);
+    header_send(&hdr);
+}
+
+#define ATLAS_FORMAT (PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED)
+
+static void headers_init(void) {
+    u32 i;
+    for (i = 0; i < ATLASES; i++) {
+        header_make(&atlas_hdr[0][i], PVR_LIST_OP_POLY, ATLAS_FORMAT, 512, atlas_at(i));
+        header_make(&atlas_hdr[1][i], PVR_LIST_PT_POLY, ATLAS_FORMAT, 512, atlas_at(i));
+    }
+    for (i = 0; i < 32; i++) {
+        header_make(&char_hdr[i], PVR_LIST_PT_POLY, PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(i) | PVR_TXRFMT_TWIDDLED, 8, (u32)char_mem);
+    }
+}
+
+void vb_layer(u32 holes) {
+    holes |= setup.smooth;      /* 1280 across has no video memory left for the opaque list: all goes in one */
+    if (list_open && holes && layer == PVR_LIST_PT_POLY) {
+        return;
+    }
+    if (list_open) {
+        pvr_dr_finish();
+        pvr_list_finish();
+    }
+    layer = holes ? PVR_LIST_PT_POLY : PVR_LIST_OP_POLY;
+    pvr_list_begin(layer);
+    pvr_dr_init(&dr);
+    list_open = 1;
+    last_state = ~0u;
+}
+
+/* Each order is a little nearer than the one before by the same proportion, 0.27%, and a shaded part by half of that: as the
+   orders were, 1/1024 apart, the console did not always tell a part from the strip under it. Up to 64000 */
+static float depth(u32 halves) {
+    static union { float f; u32 i; } step[512];
+    union { float f; u32 i; } z;
+    if (step[0].f == 0) {
+        u32 i;
+        for (i = 0; i < 512; i++) {
+            step[i].f = powf(2, i / 512.0f);
+        }
+    }
+    halves = halves < 8190 ? halves : 8190;
+    z.i = step[halves & 511].i + (halves >> 9 << 23);
+    return z.f;
 }
 
 static void quad(float l, float t, float r, float b, float z, float u0, float v0, float u1, float v1) {
     pvr_sprite_txr_t* v = (pvr_sprite_txr_t*)pvr_dr_target(dr);
     float* o;
     v->flags = PVR_CMD_VERTEX_EOL;
+    l *= across; r *= across;
     v->ax = l; v->ay = b; v->az = z;
     v->bx = l; v->by = t; v->bz = z;
     v->cx = r;
@@ -391,8 +602,16 @@ static void quad(float l, float t, float r, float b, float z, float u0, float v0
 
 void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b) {
     u32 at = twiddle[n];            /* the same order for tiles in an atlas as for pixels in a tile */
-    float u0 = (at & 15) / 16.0f, v0 = ((at >> 4) * 16 + top) / 256.0f, du = 1 / 16.0f, dv = lines / 256.0f, z = 1 + order / 1024.0f;
-    header(a, PVR_LIST_PT_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED, 512, atlas_at(a));
+    float u0 = (at & 15) / 16.0f, v0 = ((at >> 4) * 16 + top) / 256.0f, du = 1 / 16.0f, dv = lines / 256.0f, z = depth(order * 2);
+    if (quads_sent + 600 >= quads_room) {      /* the last 600 are for the text */
+        quads_cut++;
+        return;
+    }
+    quads_sent++;
+    if (a != last_state) {
+        last_state = a;
+        header_send(&atlas_hdr[layer == PVR_LIST_PT_POLY][a]);
+    }
     if (flip & FLIP_X) {
         u0 += du; du = -du;
     }
@@ -401,11 +620,31 @@ void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 f
     }
     if (l != x || t != y || r != x + w || b != y + h) {
         du /= w; dv /= h;
-        quad(pic_x + l * scale_x, pic_y + t * scale_y, pic_x + r * scale_x, pic_y + b * scale_y, z + 1 / 2048.0f,
+        quad(pic_x + l * scale_x, pic_y + t * scale_y, pic_x + r * scale_x, pic_y + b * scale_y, depth(order * 2 + 1),
              u0 + (l - x) * du, v0 + (t - y) * dv, u0 + (r - x) * du, v0 + (b - y) * dv);
         return;
     }
     quad(pic_x + x * scale_x, pic_y + y * scale_y, pic_x + (x + w) * scale_x, pic_y + (y + h) * scale_y, z, u0, v0, u0 + du, v0 + dv);
+}
+
+void vb_strip(u32 a, u32 row, u32 col, u32 cols, u32 top, u32 lines, s32 x, s32 y, u32 flip, u32 order) {
+    float u0 = col / 16.0f, du = cols / 16.0f, v0 = (row * 16 + top) / 256.0f, dv = lines / 256.0f, z = depth(order * 2);
+    if (quads_sent + 600 >= quads_room) {
+        quads_cut++;
+        return;
+    }
+    quads_sent++;
+    if (a != last_state) {
+        last_state = a;
+        header_send(&atlas_hdr[layer == PVR_LIST_PT_POLY][a]);
+    }
+    if (flip & FLIP_X) {
+        u0 += du; du = -du;
+    }
+    if (flip & FLIP_Y) {
+        v0 += dv; dv = -dv;
+    }
+    quad(pic_x + x * scale_x, pic_y + y * scale_y, pic_x + (x + (s32)cols * 16) * scale_x, pic_y + (y + (s32)lines) * scale_y, z, u0, v0, u0 + du, v0 + dv);
 }
 
 void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order) {
@@ -438,16 +677,25 @@ void vb_char_palette(u32 pal, const u16* c) {
 void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip) {
     const float sx = pic_w / 384.0f, sy = pic_h / 224.0f;     /* the text does not zoom */
     float u0 = flip & FLIP_X ? 1 : 0, v0 = flip & FLIP_Y ? 1 : 0;
-    header(0x10000 | no << 5 | pal, PVR_LIST_PT_POLY, PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(pal) | PVR_TXRFMT_TWIDDLED, 8,
-           (u32)char_mem + no * 32);
-    quad(pic_x + x * sx, pic_y + y * sy, pic_x + (x + 8) * sx, pic_y + (y + 8) * sy, 100.0f, u0, v0, 1 - u0, 1 - v0);
+    if (quads_sent + 50 >= quads_room) {
+        quads_cut++;
+        return;
+    }
+    quads_sent++;
+    if (last_state != (0x10000 | no << 5 | pal)) {
+        pvr_sprite_hdr_t hdr = char_hdr[pal];
+        last_state = 0x10000 | no << 5 | pal;
+        hdr.mode3 += no * 32 >> 3;          /* the texture's address, in steps of 8 bytes */
+        header_send(&hdr);
+    }
+    quad(pic_x + x * sx, pic_y + y * sy, pic_x + (x + 8) * sx, pic_y + (y + 8) * sy, 100000.0f, u0, v0, 1 - u0, 1 - v0);
 }
 
 /* what sticks out of the picture goes under a black frame */
 static void frame_draw(void) {
     pvr_sprite_cxt_t cx;
     pvr_sprite_hdr_t hdr, *out;
-    if (size_now == SIZE_FULL) {
+    if (size_now == SIZE_FULL && !setup.move_x && !setup.move_y) {
         return;
     }
     pvr_sprite_cxt_col(&cx, PVR_LIST_PT_POLY);
@@ -457,11 +705,13 @@ static void frame_draw(void) {
     out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
     *out = hdr;
     pvr_dr_commit(out);
-    quad(0, 0, 1280, pic_y, 200, 0, 0, 0, 0);
-    quad(0, pic_y + pic_h, 1280, lines_out, 200, 0, 0, 0, 0);
+    quad(0, 0, 1280, pic_y, 200000.0f, 0, 0, 0, 0);
+    quad(0, pic_y + pic_h, 1280, lines_out, 200000.0f, 0, 0, 0, 0);
     if (pic_x > 0) {
-        quad(0, 0, pic_x, lines_out, 200, 0, 0, 0, 0);
-        quad(pic_x + pic_w, 0, 1280, lines_out, 200, 0, 0, 0, 0);
+        quad(0, 0, pic_x, lines_out, 200000.0f, 0, 0, 0, 0);
+    }
+    if (pic_x + pic_w < 1280) {
+        quad(pic_x + pic_w, 0, 1280, lines_out, 200000.0f, 0, 0, 0, 0);
     }
 }
 
@@ -491,7 +741,7 @@ static void loading_draw(void) {
     out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
     *out = hdr;
     pvr_dr_commit(out);
-    quad(940, lines_out * 0.88f, 940 + 256, lines_out * 0.88f + 16 * lines_out / 480, 260, 0, 0, 1, 1);
+    quad(940, lines_out * 0.88f, 940 + 256, lines_out * 0.88f + 16 * lines_out / 480, 260000.0f, 0, 0, 1, 1);
 }
 
 #ifdef DIAG
@@ -509,7 +759,7 @@ static void diag_draw(void) {
         for (i = 0; i < 64 * 256; i++) pic[i] = diag.first ? 0x9000 : 0x0200;
         snprintf(s[0], 32, "DISC %u BAD %u/%u", diag.disc, diag.disc_bad, diag.disc_twice);
         snprintf(s[1], 32, "SND %u BAD %u REG %u BAD %u", diag.wave, diag.wave_bad, diag.reg / 1000, diag.reg_bad);
-        snprintf(s[2], 32, "TEX %u BAD %u PAL %u SP %u", diag.tile, diag.tile_bad, diag.pal_bad, diag.spare_bad);
+        snprintf(s[2], 32, "TEX %u NEW %u BAD %u PAL %u SP %u", diag.tile, diag.packed, diag.tile_bad, diag.pal_bad, diag.spare_bad);
         snprintf(s[3], 32, "F%u 1ST %u LATE %u AGAIN %u LOST %u", hw_frame, diag.first, sound_stats.late, sound_stats.again, sound_stats.lost + video_stats.lost);
         for (i = 0; i < 4; i++) minifont_draw_str(pic + i * 16 * 256, 256, s[i]);
         pvr_txr_load(pic, mem, 64 * 256 * 2);
@@ -521,7 +771,7 @@ static void diag_draw(void) {
     out = (pvr_sprite_hdr_t*)pvr_dr_target(dr);
     *out = hdr;
     pvr_dr_commit(out);
-    quad(100, lines_out * 0.62f, 100 + 256 * 3, lines_out * 0.62f + 64 * lines_out / 480 * 2, 250, 0, 0, 1, 0.5f);
+    quad(100, lines_out * 0.62f, 100 + 256 * 3, lines_out * 0.62f + 64 * lines_out / 480 * 2, 250000.0f, 0, 0, 1, 0.5f);
 }
 #endif
 
@@ -613,9 +863,9 @@ static void perf_draw(void) {
         *out = hdr;
         pvr_dr_commit(out);
         if (i) {
-            quad(0, 432 * line, 1024, 448 * line, 250, 0, 0, 1, 1);
+            quad(0, 432 * line, 1024, 448 * line, 250000.0f, 0, 0, 1, 1);
         } else {
-            quad(0, 448 * line, 1280, 480 * line, 250, 0, 0, 40 / 64.0f, 0.5f);
+            quad(0, 448 * line, 1280, 480 * line, 250000.0f, 0, 0, 40 / 64.0f, 0.5f);
         }
     }
 }
@@ -640,7 +890,7 @@ void vb_end(void) {
         pvr_dr_init(&dr);
         last_state = ~0u;
         header(0x20000, PVR_LIST_TR_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 8, (u32)scan_mem);
-        quad(0, 0, 1280, 480, 300, 0, 0, 160, 60);
+        quad(0, 0, 1280, 480, 300000.0f, 0, 0, 160, 60);
         pvr_dr_finish();
         pvr_list_finish();
     }
@@ -832,7 +1082,7 @@ static void read_controls(u16* io) {
 }
 #else
 #define TRIGGER 160     /* of 255 */
-/* X Y L punches, A B R kicks; Start starts, both triggers and Start is a coin. The arcade stick has Z for L and C for R; it
+/* X Y L punches, A B R kicks, unless the menu says otherwise; Start starts, both triggers and Start is a coin. The arcade stick has Z for L and C for R; it
  * has no triggers, and Flycast says that they are at 128. */
 static void read_controls(u16* io) {
     static const u8 lk[2] = { 0x08, 0x10 }, mk[2] = { 0x04, 0x20 };
@@ -849,10 +1099,10 @@ static void read_controls(u16* io) {
         if (!c) {
             continue;
         }
-        if (c->buttons & CONT_DPAD_UP || c->joyy < -48) p[n] |= 1;
-        if (c->buttons & CONT_DPAD_DOWN || c->joyy > 48) p[n] |= 2;
-        if (c->buttons & CONT_DPAD_LEFT || c->joyx < -48) p[n] |= 4;
-        if (c->buttons & CONT_DPAD_RIGHT || c->joyx > 48) p[n] |= 8;
+        if (c->buttons & CONT_DPAD_UP || (setup.stick && c->joyy < -48)) p[n] |= 1;
+        if (c->buttons & CONT_DPAD_DOWN || (setup.stick && c->joyy > 48)) p[n] |= 2;
+        if (c->buttons & CONT_DPAD_LEFT || (setup.stick && c->joyx < -48)) p[n] |= 4;
+        if (c->buttons & CONT_DPAD_RIGHT || (setup.stick && c->joyx > 48)) p[n] |= 8;
         if (pulse[n]) {
             pulse[n]--;
             sys |= 0x100 << n;
@@ -867,7 +1117,10 @@ static void read_controls(u16* io) {
             armed[n] = 0;
             if (now) {
                 size_now = (size_now + (now & 8 ? 1 : now & 4 ? SIZES - 1 : 0)) % SIZES;
-                scanlines ^= (now & 3) != 0;
+                if (now & 3) {
+                    scanlines = (scanlines + (now & 2 ? 1 : 3)) % 4;
+                    scanlines_load();
+                }
                 used[n] = 1;
                 picture_size();
             }
@@ -883,12 +1136,15 @@ static void read_controls(u16* io) {
         if (c->buttons & CONT_START) {
             sys |= 0x1000 << n;
         } else {
-            if (c->buttons & CONT_X) p[n] |= 0x10;
-            if (c->buttons & CONT_Y) p[n] |= 0x20;
-            if (left) p[n] |= 0x40;
-            if (c->buttons & CONT_A) kicks |= lk[n];
-            if (c->buttons & CONT_B) kicks |= mk[n];
-            if (right) {
+            const u32 down[BUTTONS] = { c->buttons & CONT_X, c->buttons & CONT_Y, left, c->buttons & CONT_A, c->buttons & CONT_B, right };
+            u32 does = 0, i;
+            for (i = 0; i < BUTTONS; i++) {
+                if (down[i]) does |= action_bits[setup.map[n][i]];
+            }
+            p[n] |= (does & 7) << 4;                    /* LP MP HP */
+            if (does & 8) kicks |= lk[n];
+            if (does & 16) kicks |= mk[n];
+            if (does & 32) {
                 if (n == 0) kicks |= 2;
                 else sys |= 0x400;
             }
@@ -998,14 +1254,15 @@ void plat_frame(void) {
         wait_us = 0;
     } else if (!video_draw()) {
         skipped++;
+        drawing_us = 4400;          /* this picture is lost: the next try may take longer, rather than lose more */
         draw_start = timer_us_gettime64();
         wait_us = 0;
     } else {
         drawing_us = timer_us_gettime64() - draw_start - wait_us;
-        drawing_us = drawing_us > 6900 ? 6900 : drawing_us;
 #ifdef PERF
         perf.draw = drawing_us;
 #endif
+        drawing_us = drawing_us > 6900 ? 6900 : drawing_us;     /* so that preparing is left some time */
     }
     load_poll();
     draw_us = timer_us_gettime64() - draw_start - wait_us;
@@ -1033,7 +1290,8 @@ void plat_frame(void) {
 
 int main(int argc, char** argv) {
     extern u8 end[];
-    video_mode();
+    crashes_show();
+    settings();
     vid_clear(0, 0, 0);
     picture_init();
     video_init();

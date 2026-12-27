@@ -15,6 +15,10 @@ GAME_FLAGS = -std=gnu89 -w -ffreestanding -fno-pic -fno-strict-aliasing -fwrapv 
 # names that sf3.sub and fixed_addr.src define
 ALIAS = snd_key_on_reg=hw_sound_reg+0x200 \
 	$(foreach a,5:2 6:3 7:4 8:2 9:3 10:4,$(foreach n,00 10,asstbl_lv_$(firstword $(subst :, ,$(a)))0$(n)=asstbl_lv_$(lastword $(subst :, ,$(a)))0$(n)))
+# ALIGNCHECK=1, on the Dreamcast, after removing obj-dc: report every unaligned access of the game on the serial port
+ifdef ALIGNCHECK
+GAME_FLAGS += -fsanitize=alignment -DGFX_FRAMES=96        # the checks do not fit but with a smaller cache
+endif
 # SH symbols have an underscore in front
 DC_ALIAS = $(foreach a,$(ALIAS),_$(subst =,=_,$(a)))
 LINK_FLAGS = $(ALIAS:%=-Wl,--defsym,%)
@@ -34,11 +38,12 @@ OBJ = $(OUT)/obj-$(HOST)
 CC = i686-linux-gnu-gcc -march=i686 -malign-data=abi -fno-stack-protector -fcf-protection=none -g
 endif
 ELF = $(OUT)/game-$(HOST)
-# HOST=san: the little-endian bench, reporting each index past the end of its array once
+# HOST=san: the little-endian bench, reporting once each index past the end of its array and each unaligned access,
+# which the SH-4 does not forgive (Flycast does)
 ifeq ($(HOST),san)
-GAME_FLAGS += -fsanitize=bounds
+GAME_FLAGS += -fsanitize=bounds,alignment
 endif
-PLAT = $(OBJ)/plat/kernel.o $(OBJ)/plat/$(if $(filter dc,$(HOST)),dc,host).o $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o
+PLAT = $(OBJ)/plat/kernel.o $(if $(filter dc,$(HOST)),$(OBJ)/plat/dc.o $(OBJ)/plat/menu.o,$(OBJ)/plat/host.o) $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o
 STACK = $(if $(filter dc,$(HOST)),0x4000,0x20000)
 SND = $(OUT)/snd-$(if $(filter be,$(HOST)),be,le).bin
 CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
@@ -77,8 +82,11 @@ cdi: $(ELF) $(CGALL) $(OUT)/gfx.bin
 
 # CHECK=n: the check line of host.c every n frames on the serial port. LOG=1: times and disc readings. SCRIPT=file: play an
 # input script. FORCE=fight,ending: force.c, with a script
-$(OBJ)/plat/dc.o: dc.c hw.h video.h sound.h load.h $(SCRIPT)
-	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(PERF),-DPERF) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -idirafter $(GEN)/include -c -o $@ $<
+$(OBJ)/plat/menu.o: menu.c menu.h hw.h
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -I. -idirafter $(GEN)/include -c -o $@ $<
+
+$(OBJ)/plat/dc.o: dc.c menu.h hw.h video.h sound.h load.h $(OUT)/packed.h $(SCRIPT)
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(PERF),-DPERF) $(if $(ALIGNCHECK),-DALIGNCHECK) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -I$(OUT) -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
 	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
@@ -91,14 +99,14 @@ $(OBJ)/%.o: $(GEN)/%.c $(wildcard $(GEN)/include/*.h)
 $(OBJ)/plat/kernel.o: kernel.c hw.h load.h
 	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DLATE_TICKS) $(if $(filter be,$(HOST)),,-DCHARS) -DTASK_STACK=$(STACK) -I$(GEN)/include -c -o $@ $<
 
-$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h sound.h
-	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -c -o $@ $<
+$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %.c soft.h hw.h video.h sound.h $(OUT)/packed.h
+	$(CC) -std=gnu11 -w -O2 -fsigned-char -fno-strict-aliasing -I$(GEN)/include -I. -I$(OUT) -c -o $@ $<
 
-$(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h
-	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"$(if $(filter be,$(HOST)),cgchar-be,cgall-$(HOST)).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -c -o $@ $<
+$(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h $(OUT)/packed.h
+	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"$(if $(filter be,$(HOST)),cgchar-be,cgall-$(HOST)).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -I$(OUT) -c -o $@ $<
 
-$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h fighters.h
-	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(GEN)/include -c -o $@ $<
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h $(OUT)/packed.h
+	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(OUT) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)
 	$(CC) -Wa,-I$(OUT) -DCG_FILE='"$(notdir $(CG))"' -DSND_FILE='"$(notdir $(SND))"' -c -o $@ $<
@@ -118,7 +126,8 @@ $(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
 $(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py
 	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $*
 
-$(OUT)/gfx.bin: ../tools/mkgfx.py
-	$(PY) $< $(REPO)/rom/sfiii3.zip $@
+# the graphics ROM and the fighters' tiles made ready in part; needs gcc (the decompressor)
+$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py fighters.h
+	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)
 
 .PHONY: all prep cdi

@@ -25,13 +25,14 @@
 #define RAM_FIRST 0x1000
 
 SOUND_STATS sound_stats;
+u32 sound_lower;
 u32 hw_key_off;                 /* voices whose key was off at some time since the last tick */
 
 /* made by ../tools/mksnd.py: positions in list for each code, each fighter, and the common samples */
 typedef struct {
     u32 code[4096], group[20], common, end;
     u32 stage[2];               /* bit set: the music of a stage */
-    u16 list[1];
+    u16 list[];                 /* as long as mksnd.py makes it */
 } SOUND_SETS;
 extern const SOUND_SETS sound_sets;
 
@@ -666,7 +667,7 @@ static u32 level(u32 volume) {
         volume <<= 1;
         oct += 16;
     }
-    oct += level_tbl[(volume - 0x4000) >> 5] + SOUND_QUIET;
+    oct += level_tbl[(volume - 0x4000) >> 5] + SOUND_QUIET + sound_lower;
     return oct > 255 ? 255 : oct;
 }
 

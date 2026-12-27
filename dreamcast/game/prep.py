@@ -71,6 +71,17 @@ for name in files:
     if name.startswith(("src/", "data/")):
         files[name] = BYTE_ARRAY.sub(r"\1 __attribute__((aligned(1)))\2", files[name])
 
+# The SH-4, like the SH-2, stops at a 2 or 4 byte access to an address that is not a multiple of the size, which Flycast and
+# a PC let through. GCC aligns a structure of 16 bit fields to 2, and the byte arrays above to 1, but the game clears and
+# copies them 4 bytes at a time: give each variable the alignment that its address on the board has (in the comment).
+PLACED = re.compile(r"^((?!extern\b)[A-Za-z_][^\n;=(){}]*?)(?: __attribute__\(\(aligned\(1\)\)\))?([ \t]*(?:=[^\n;]*)?;[ \t]*/\* (0[26][0-9A-F]{6})\b)", re.M)
+def placed(m):
+    at = int(m[3], 16)
+    return f"{m[1]} __attribute__((aligned({4 if at % 4 == 0 else 2 if at % 2 == 0 else 1}))){m[2]}"
+for name in files:
+    if name.startswith(("src/", "data/")):
+        files[name] = PLACED.sub(placed, files[name])
+
 # ---- results and arguments the program forgot: SHC left something in the register and the game uses it. The values are
 # the ones the arcade code has in R0 (results) or R4-R7 (arguments) at that point, read from its disassembly.
 text("src/Eff79.c", "Check_Depth_to_Before()", "Check_Depth_to_Before(ewk)")                     # R4 still holds it
@@ -83,6 +94,10 @@ text("src/entry_2.c", "Request_Break[PL_id ^ 1]) {\n        return;", "Request_B
 # start with EXTERNAL, which the test menu can change as in the arcade
 n = files["data/Com_Pl_tbl.c"].count("\nconst u8 sys_cfg_default_")
 sub("data/Com_Pl_tbl.c", r"(\nconst u8 sys_cfg_default_[^=]*= \{\s*(?:\w+,\s*){4})\w+", r"\g<1>0", n)
+
+# the console's menu may override the settings as the game takes them from the EEPROM
+text("src/sys_config.c", "    Coin_Mode = *(s8*)(rec + EEP_COIN_MODE);",
+     "    hw_settings((u8*)rec, (u8*)rec + EEP_GAME);\n    Coin_Mode = *(s8*)(rec + EEP_COIN_MODE);")
 
 # a key that goes off and on in one tick starts the sample again, and the port sees the registers after the tick
 sub("src/sound_voice_2.c", r"&= key_clear_mask;", "&= key_clear_mask, hw_key_off |= 1u << voice_index;", 4)
@@ -101,6 +116,9 @@ def edit_function(name, func, edits):
         body = body.replace(old, new)
     files[name] = t[:m.start()] + body + t[end:]
 
+
+# A null target in the attract mode's fights: on the board it reads the BIOS vector table, where this field is not 1
+edit_function("src/se_3.c", "Se_Shock", [("if (em->wu.work_id == 1 &&", "if (em && em->wu.work_id == 1 &&")])
 
 edit_function("src/EffK6.c", "Get_PosK6", (("    }\n}\n", "    }\n    return ewk->wu.direction;\n}\n"),))
 edit_function("src/Com_Sub.c", "Check_Makoto", (("        return 0;\n    }\n}\n", "        return 0;\n    }\n    return 2;\n}\n"),))

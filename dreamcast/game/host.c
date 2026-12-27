@@ -114,6 +114,12 @@ static void on_signal(int sig) {
     raise(sig);
 }
 
+/* the name without its folders; the files of this one are compiled with none */
+static const char* source(const char* path) {
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
 /* what -fsanitize=bounds calls (HOST=san): each place and index once */
 typedef struct {
     const char* file;
@@ -131,8 +137,32 @@ void __ubsan_handle_out_of_bounds(BOUNDS* at, u32 index) {
     if (n < 4096) {
         seen[n][0] = (u32)at;
         seen[n++][1] = index;
-        fprintf(stderr, "BOUNDS %s:%u:%u %s index %d frame %u\n", strrchr(at->file, '/') + 1, at->line, at->col, at->array->name, index,
+        fprintf(stderr, "BOUNDS %s:%u:%u %s index %d frame %u\n", source(at->file), at->line, at->col, at->array->name, index,
                 hw_frame);
+    }
+}
+
+/* what -fsanitize=alignment calls: each unaligned access once. x86 allows them, the SH-4 stops at them */
+typedef struct {
+    const char* file;
+    u32 line, col;
+    void* type;
+    u8 log_align, kind;
+} MISMATCH;
+void __ubsan_handle_type_mismatch_v1(MISMATCH* at, u32 address) {
+    static u32 seen[4096], n;
+    u32 i;
+    if (!address || !(address & ((1u << at->log_align) - 1))) {
+        return;                         /* a null pointer: the game reads the BIOS through them */
+    }
+    for (i = 0; i < n; i++) {
+        if (seen[i] == (u32)at) {
+            return;
+        }
+    }
+    if (n < 4096) {
+        seen[n++] = (u32)at;
+        fprintf(stderr, "UNALIGNED %s:%u:%u %u bytes at %x frame %u\n", at->file, at->line, at->col, 1u << at->log_align, address, hw_frame);
     }
 }
 
@@ -344,6 +374,7 @@ s32 plat_late(s32 task) {
     return 0;
 }
 
+u32 vbench_sum(void);
 static u32 bad_count, frozen;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
@@ -390,9 +421,12 @@ void plat_frame(void) {
                 soft_draw(name, 0);
                 vbench_compare(soft_out, &any, &far, bad);
             }
-            fprintf(stderr, "VD %u G%d.%d.%d.%d differ %u far %u quads %u tiles %u unpacked %u palettes %u loads %u backs %u scanned %u evictions %u lost %u\n", hw_frame,
+            if (getenv("PICSUM")) {
+                fprintf(stderr, "PIC %u %08x\n", hw_frame, vbench_sum());
+            }
+            fprintf(stderr, "VD %u G%d.%d.%d.%d differ %u far %u quads %u tiles %u unpacked %u palettes %u loads %u backs %u scanned %u evictions %u lost %u hidden %u\n", hw_frame,
                     G_No0, G_No1, G_No2, G_No3, any, far, video_stats.quads, video_stats.tiles, video_stats.unpacked, video_stats.palettes, loads, backs,
-                    scanned, video_stats.atlas_evictions, video_stats.lost);
+                    scanned, video_stats.atlas_evictions, video_stats.lost, video_stats.hidden);
             video_stats.page_loads = video_stats.page_backs = video_stats.scanned = 0;
         }
     }
@@ -492,6 +526,14 @@ int main(int argc, char** argv) {
         }
     }
     trace_on = getenv("PGLOG") != 0;
+    strips_off = getenv("WHOLE") != 0;
+    if (getenv("PACKED")) {             /* pages of packed tiles a match may keep; "all": every fighter's, plan or no plan */
+        packed_budget = atoi(getenv("PACKED"));
+        if (!strcmp(getenv("PACKED"), "all")) {
+            packed_budget = 100000;
+            packed_on = 0x1FFFFF;
+        }
+    }
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));
     }
@@ -500,6 +542,9 @@ int main(int argc, char** argv) {
     }
     if (getenv("SUPER")) {
         force_super = atoi(getenv("SUPER"));
+    }
+    if (getenv("KO")) {
+        force_ko = atoi(getenv("KO"));
     }
     if (getenv("SOUNDCUT")) {           /* KB less of sound RAM */
         sound_ram_end -= atoi(getenv("SOUNDCUT")) * 1024;

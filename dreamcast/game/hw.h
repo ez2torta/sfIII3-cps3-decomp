@@ -50,6 +50,11 @@ extern u16 hw_dma_status;
 #define SIMM_WINDOW     ((u32)hw_misc)
 #define CD_REG          ((u32)hw_misc)
 #define EEP_ROM         ((u32)hw_misc)
+/* settings of the arcade's test menu that the console's menu may override (kernel.c): -1 leaves them */
+enum { HW_FREE_PLAY, HW_SOUND_MONO, HW_DEMO_SOUND, HW_DIFFICULTY, HW_DAMAGE, HW_TIMER, HW_ROUNDS_1P, HW_ROUNDS_2P, HW_BONUS, HW_EVENT, HW_SETTINGS };
+extern signed char hw_setting[HW_SETTINGS];
+void hw_settings(unsigned char* sys, unsigned char* game);     /* as the game takes them from the EEPROM */
+
 #define EEP_ROM_WRITE   0       /* kernel.c's eeprom_read and eeprom_write take word addresses in the EEPROM */
 #define EEP_ROM_READ    0
 #define SH2_CCR         ((u32)hw_misc)
@@ -66,6 +71,7 @@ s32 hw_get_imask(void);
 
 /* entry i of a table whose pointer may be 0 */
 extern s32 force_fight, force_ending, force_hands_off, force_stage, force_pair[2], force_super;       /* force.c */
+extern u32 force_ko;
 void force_frame(void);
 const void* hw_null(u32 ofs);
 u32 hw_char_ptr(u32 p);

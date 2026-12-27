@@ -123,6 +123,26 @@ u16* src;
     return 0;
 }
 
+signed char hw_setting[HW_SETTINGS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+
+/* the offsets are those of SYS_SETTINGS (work.h) and of SETTINGS (structs.h) */
+void hw_settings(unsigned char* sys, unsigned char* game) {
+    const signed char* s = hw_setting;
+    if (s[HW_FREE_PLAY] >= 0) {
+        sys[1] = 18;            /* the coin mode that the test menu calls free play */
+        sys[8] = 1;
+    }
+    if (s[HW_SOUND_MONO] >= 0) sys[4] = s[HW_SOUND_MONO];
+    if (s[HW_DEMO_SOUND] >= 0) sys[5] = s[HW_DEMO_SOUND];
+    if (s[HW_DIFFICULTY] >= 0) game[1] = s[HW_DIFFICULTY];
+    if (s[HW_DAMAGE] >= 0) game[2] = s[HW_DAMAGE];
+    if (s[HW_TIMER] >= 0) game[3] = s[HW_TIMER];
+    if (s[HW_ROUNDS_1P] >= 0) game[4] = (game[4] & ~3) | s[HW_ROUNDS_1P];
+    if (s[HW_ROUNDS_2P] >= 0) game[4] = (game[4] & ~0x30) | s[HW_ROUNDS_2P] << 4;
+    if (s[HW_BONUS] >= 0) game[7] = s[HW_BONUS];
+    if (s[HW_EVENT] >= 0) game[5] = s[HW_EVENT];
+}
+
 /* ---- simmram.src, simmram_10.src: link[] is a chain of byte offsets, owner[] is { kind, count } for each block */
 
 #define LINK(ofs) (*(s16*)((u8*)link + (ofs)))

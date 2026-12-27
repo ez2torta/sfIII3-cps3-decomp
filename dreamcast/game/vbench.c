@@ -3,6 +3,7 @@
  * so that the result can be compared with soft.c's
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "hw.h"
 #include "video.h"
@@ -16,6 +17,11 @@ static u16 chr_pal[32][16];
 static u16 pix[448][1024], depth[448][1024];
 static u32 zoom_x, zoom_y;
 static u16 text[224][384];
+
+/* LOAD=1: what the PowerVR would have to hold for each picture, at 640 across: bytes of vertex data and, in each tile of
+ * 32x32 pixels and each list, the number of objects (a tile has room for 15, then takes more blocks of 15) */
+static u16 bins[2][15][20];
+static u32 layer, objects;
 
 void vb_page_read(u32 page, u32 count, u8* const* dst) {
     for (; count; count--, page++) {
@@ -52,6 +58,8 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
         }
     }
     memset(text, 0, sizeof(text));
+    memset(bins, 0, sizeof(bins));
+    objects = 0;
 }
 
 static u32 order_of(u32 x, u32 y) {
@@ -71,6 +79,15 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
     }
 }
 
+void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub) {
+    u8 dots[256];
+    s32 i;
+    packed_dots(record, dots);
+    for (i = 0; i < 256; i++) {
+        tex[a][n * 256 + i] = dots[i] | sub << 6;
+    }
+}
+
 void vb_palette(u32 a, u32 sub, const u16* c) {
     s32 i;
     for (i = 0; i < 64; i++) {
@@ -80,6 +97,14 @@ void vb_palette(u32 a, u32 sub, const u16* c) {
 
 void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b) {
     s32 i, j, dx = (16 << 16) / w, dy = (lines << 16) / h;
+    s32 sl = (l < 0 ? 0 : l) * 640 / (s32)((384 * zoom_x) >> 6), sr = (r * 640 - 1) / (s32)((384 * zoom_x) >> 6);
+    s32 st = 16 + (t < 0 ? 0 : t) * 448 / (s32)((224 * zoom_y) >> 6), sb = 16 + (b * 448 - 1) / (s32)((224 * zoom_y) >> 6);
+    objects++;
+    for (j = st / 32; j <= sb / 32 && j < 15 && r > 0 && b > 0; j++) {
+        for (i = sl / 32; i <= sr / 32 && i < 20; i++) {
+            bins[layer][j][i]++;
+        }
+    }
     for (j = t < 0 ? 0 : t; j < b && j < 448; j++) {
         for (i = l < 0 ? 0 : l; i < r && i < 1024; i++) {
             s32 tx = (flip & FLIP_X ? w - 1 - (i - x) : i - x) * dx >> 16, ty = top + ((flip & FLIP_Y ? h - 1 - (j - y) : j - y) * dy >> 16);
@@ -94,6 +119,28 @@ void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 f
 
 void vb_quad(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order) {
     vb_part(a, n, top, lines, x, y, w, h, flip, order, x, y, x + w, y + h);
+}
+
+void vb_strip(u32 a, u32 row, u32 col, u32 cols, u32 top, u32 lines, s32 x, s32 y, u32 flip, u32 order) {
+    s32 i, j, w = cols * 16, h = lines, r = x + w, b = y + h;
+    s32 sl = (x < 0 ? 0 : x) * 640 / (s32)((384 * zoom_x) >> 6), sr = (r * 640 - 1) / (s32)((384 * zoom_x) >> 6);
+    s32 st = 16 + (y < 0 ? 0 : y) * 448 / (s32)((224 * zoom_y) >> 6), sb = 16 + (b * 448 - 1) / (s32)((224 * zoom_y) >> 6);
+    objects++;
+    for (j = st / 32; j <= sb / 32 && j < 15 && r > 0 && b > 0; j++) {
+        for (i = sl / 32; i <= sr / 32 && i < 20; i++) {
+            bins[layer][j][i]++;
+        }
+    }
+    for (j = y < 0 ? 0 : y; j < b && j < 448; j++) {
+        for (i = x < 0 ? 0 : x; i < r && i < 1024; i++) {
+            s32 tx = flip & FLIP_X ? w - 1 - (i - x) : i - x, ty = top + (flip & FLIP_Y ? h - 1 - (j - y) : j - y);
+            u32 c = pal[a][tex[a][order_of(col + tx / 16, row) * 256 + order_of(tx % 16, ty)]];
+            if (c & 0x8000 && order >= depth[j][i]) {
+                pix[j][i] = c & 0x7FFF;
+                depth[j][i] = order;
+            }
+        }
+    }
 }
 
 void vb_char(u32 no, const u16* p) {
@@ -119,7 +166,38 @@ void vb_char_quad(u32 no, u32 n, s32 x, s32 y, u32 flip) {
     }
 }
 
+void vb_layer(u32 holes) {
+    layer = holes != 0;
+}
+
 void vb_end(void) {
+    u32 i, j, k, extra = 0, most = 0, pointers = 0;
+    if (!getenv("LOAD")) {
+        return;
+    }
+    for (k = 0; k < 2; k++) {
+        for (j = 0; j < 15; j++) {
+            for (i = 0; i < 20; i++) {
+                u32 n = bins[k][j][i];
+                pointers += n;
+                most = n > most ? n : most;
+                extra += n > 15 ? (n - 1) / 15 : 0;
+            }
+        }
+    }
+    fprintf(stderr, "LOAD %u quads %u vertex %u pointers %u blocks %u most %u\n", hw_frame, objects, objects * 76, pointers, extra, most);
+}
+
+/* a number for the picture as drawn, to see that a change in video.c leaves every one as it was */
+u32 vbench_sum(void) {
+    u32 s = 2166136261u;
+    s32 x, y;
+    for (y = 0; y < 224; y++) {
+        for (x = 0; x < 384; x++) {
+            s = (s ^ (text[y][x] ? text[y][x] : pix[y * (zoom_y << 10) >> 16][x * (zoom_x << 10) >> 16])) * 16777619u;
+        }
+    }
+    return s;
 }
 
 /* pixels that are not soft.c's: all, and those more than 2 of 31 levels away. diff: draw them (white) */

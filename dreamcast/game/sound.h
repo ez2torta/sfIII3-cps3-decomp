@@ -26,6 +26,7 @@ typedef struct {
 } SOUND_STATS;
 extern s32 sound_waited;        /* the game stood still to load music: do not make up for that time */
 extern SOUND_STATS sound_stats;
+extern u32 sound_lower;         /* the console's volume setting, in the AICA's steps */
 
 /* ---- the back end */
 void sb_write(u32 channel, u32 reg, u32 value);         /* 64 channels, registers at 0, 4, 8... */

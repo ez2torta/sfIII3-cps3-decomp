@@ -38,7 +38,7 @@ while True:
         if place is None:
             continue
         x0, y0, d = place
-        rows = d * 0.5          # cells of 16 x 8 dots
+        rows = H / 60           # cells are 8 of the 480 lines; the width may be stretched by the recorder
         print(f"# code at {x0:.0f},{y0} cell {d:.1f}")
     bit = lambda r, c: f[int(y0 + (r + 0.5) * rows) * W + int(x0 + (c + 0.5) * d)] > 128
     v = [sum(bit(1 + k // 5, k % 5 * 8 + b) << 7 - b for b in range(8)) for k in range(15)]

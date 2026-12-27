@@ -9,6 +9,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `kernel.c`, `hw.h` | task switch, interrupts, block allocators, EEPROM and the memory map, in C |
 | `dc.c` | the Dreamcast: KallistiOS, controls, text layer |
 | `host.c` | the same game on a PC without a screen, to check it |
+| `menu.c` | the settings screen before the game |
 | `video.c` | the picture, as quads; the same on the PC and the console |
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
@@ -22,7 +23,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 ## Build
 
     make HOST=dc prep && make -j8 HOST=dc cdi       # in the KallistiOS image
-    make HOST=le prep && make -j8 HOST=le           # PC, little-endian; be: big-endian; san: reports overruns
+    make HOST=le prep && make -j8 HOST=le           # PC, little-endian; be: big-endian; san: reports overruns, unaligned
 
 `CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script,
 `LOG=1` prints times, disc readings and the pad.
@@ -42,6 +43,16 @@ Shadows are the arcade's: what is under one is drawn again, only there, with the
 (`shades_draw`). The flash of a super art
 puts the whole background in the shade at once, so its tiles are unpacked in those palettes ahead, in idle time (`warm_shades`). The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
 
+A picture is gone through once. The pass that unpacks what is missing also notes each quad down (`QUAD` in `video.c`),
+and that list is what gets drawn: first the tiles with no hole in them, in the PowerVR's opaque list, then the rest in
+the punch through one (drawing 1280 across, all go in the latter: video memory is short). Tiles with nothing in them, 16% of Ibuki's stage, are left out. Leaving out those that others
+cover whole was tried: 2 to 5% of them, which did not pay for finding them.
+
+`PICSUM=1 game-le ... -g gfx.bin -q` prints a number for each picture, to see that a change here leaves all as they were.
+
+`LOAD=1 game-le ... -g gfx.bin -Q` prints for each picture its quads and what they would take of the PowerVR's vertex buffer
+and tables of tiles. On the console, a red screen "GPU STUCK" means that one of the two overflowed.
+
 ## Display and controls
 
 | Cable | Mode |
@@ -49,12 +60,17 @@ puts the whole background in the shade at once, so its tiles are unpacked in tho
 | VGA | 480p, each line of the game twice |
 | RGB, S-Video, composite | 240p, line for line; 480i when B is held while the game starts |
 
-The signal has a few lines more than the standard one, to run at the arcade's 59.60 Hz instead of 59.94 (480i: 59.71);
-A held while the game starts keeps the standard. The arcade shows 384x224 as 4:3. Lines keep a whole scale; across, the PowerVR draws 1280 pixels and averages pairs.
+Before the game, `menu.c` shows the settings: rate, TV signal, size, scanlines, position, sound, the arcade's game options
+and the buttons. All start as the arcade has them, except the rate: 59.94 Hz, the console's standard signal. The arcade's
+59.60 Hz (480i: 59.71) takes a few more lines, which not every screen or converter takes; it is shown first and kept only
+if A is pressed. The settings can be saved on a memory card; Y held at the start leaves them unread. Builds with `SCRIPT`,
+`FORCE` or `VIDEO` go straight to the game. The arcade shows 384x224 as 4:3. Lines keep a whole scale.
 The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all the screen with uneven lines.
+The menu draws 640 pixels across unless told to draw 1280: on the console, `../tools/pvrbench.c` (about 1000 tiles) took
+13 ms a picture at 640 and 24 ms at 1280. 16 bit textures in place of VQ gained 1 ms or less, and the opaque list 1 to 2.
 
-X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
-right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them.
+Unless the menu says otherwise, X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
+right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them, for tests.
 
 ## Sound
 
@@ -110,7 +126,7 @@ third number of `FORCE` choose the stage.
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 202 graphics pages fit in main RAM and 64 more
+read by 32 KB pages, the fighters' between the selection and the match. 199 graphics pages fit in main RAM and 64 more
 in video RAM, next to 56 atlases of unpacked tiles.
 `fighters.h`, made by `../tools/mkfighters.py`, has each fighter's pages by how often matches use them: the most used are
 read first and thrown out last, and those that no trace has shown are read after the fight has begun. A page that is
@@ -132,6 +148,14 @@ first line that differs is a bug. The Dreamcast prints the same line.
 The reference is this source compiled by GCC, not the arcade board: the next section compares it with MAME. Colour RAM
 is not checked yet (the colour DMA is not done). Some arguments the program leaves out are guesses, marked "Not settled" in `prep.py`.
 
+### What only a console shows
+
+The SH-4 stops at a 2 or 4 byte access to an odd address, which Flycast allows: the first disc that ran on a console froze
+at the first coin, clearing `judge_item`. `prep.py` gives each variable the alignment that its address on the board has.
+`HOST=san` reports unaligned accesses on the PC, and `make cdi ALIGNCHECK=1` (after removing `obj-dc`) on the Dreamcast,
+with a smaller graphics cache to fit. A fault shows a red screen with the frame and the addresses, which `sh-elf-addr2line`
+reads with the disc's ELF; Flycast shows it only with its framebuffer emulation on.
+
 ### Against the arcade in MAME
 
 `../tools/mamecmp.lua` runs in MAME with the user's ROMs, presses the buttons of the same script and records, tick by tick,
@@ -149,4 +173,52 @@ table of the BIOS (`bios_start` in `kernel.c`), and takes the position of two so
 
 It plays whole in Flycast. All 21 endings, with the staff roll, and both bonus stages match MAME tick by tick (phases,
 random numbers, fighters, sound registers) with one input script; in Flycast, both bonus stages and Ryu's and Akuma's endings
-were run too. Not tried: a real console.
+were run too. On a real console only the start has been tried (see below).
+
+## Packed tiles
+
+`../tools/mktiles.py` writes `gfx.bin`: the graphics as they were, then the fighters' tiles unpacked one by one and kept
+in 2, 4 or 6 bits a dot, without their empty 4x4 squares, with a directory for each fighter. The game takes a tile from
+there instead of unpacking it from the start of its transfer (on the console, 11.7 µs a tile instead of 25, measured
+before the empty squares were left out). The picture is the same: `PACKED=all PICSUM=1` on the PC gives the numbers of the
+build without them. `PACKED=n` sets the pages a match may keep (0: none). A diagnostic build reads every packed tile back
+from video memory (`TEX .. NEW n BAD n`).
+
+## Strips
+
+A layer that scrolls line by line (Ibuki's stage) comes in bands of one to three lines, and tile by tile they were well
+over a thousand quads. `video.c` puts each run of 16 tiles of a map row side by side in an atlas, and draws a band of it as
+one quad. The picture is the same (`PICSUM=1` with and without `WHOLE=1`). The menu can turn them off, and the packed
+tiles too, to compare on the console.
+
+The lists of a picture (quads, shadow cuts, tiles under shadows) were too small for a super over that stage: the scene
+was walked twice, and tiles past the end were not shaded.
+
+## The flash of a super art
+
+It darkens the whole screen, which the arcade does as one large shadow. Every tile was drawn in its colours and again in
+the shade: up to 4784 quads. Now a tile or a strip that is in the shade as a whole is drawn once, with the shade's palettes
+(`whole_draw`), and if it was so in the frame before, its own colours are not even looked for (`Q_LATER`), which leaves
+atlases free. The picture is the same: 45500 pictures of ten scenes give the same `PICSUM`, and `-q` finds no dot that is
+not the reference's in three of them. The most quads in those supers are 2552. On the console the worst second of a super went from 15 pictures to 32, and the PowerVR
+never took more than 15 ms.
+
+A strip is shaded as one (`strip_draw`), and is never left in its own colours under tiles in the shade: on the console some
+lines of it showed through as light bricks. Depths grow by a proportion now (`depth` in `dc.c`), for the parts that do go over a strip.
+
+The hit marks, dust, sparks and beams that every match uses are ready in part too, as one more "fighter" in `mktiles.py`
+(`COMMON`), and so is the lightning of Makoto's super.
+
+## The rays behind the K.O.
+
+One drawing that fills the screen, about 345 tiles, which the game shows with another palette every 11 frames, some of the
+time from another part of the maps. The cache went by palette and place, and unpacked it whole each time: on the console the
+worst second of a match, 42 pictures. Now the tiles stay and the quarter of the atlas gets the new colours (`slot_move`,
+`strip_recolour`), and a strip is also looked for by its dots (`seg_like`). `KO=<frame>` with `SUPER=n` on the PC lets a super
+finish the match from that frame on. In the six fights tried this way, pictures with more than 300 tiles to unpack went from
+28 to 5; `-q` finds no dot that is not the reference's in the three compared.
+
+When no atlas is free (seen in Ibuki's super on her stage, where tiles were left out), the picture before is held for a frame or two instead.
+
+Reading the other pages of the K.O. (1390, 1395, 1413, 1414) before each match was tried: seven fights then waited for the
+disc in 94 pictures instead of 72, for the largest pairs have no room to spare.
