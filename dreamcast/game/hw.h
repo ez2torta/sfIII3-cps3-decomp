@@ -92,6 +92,13 @@ extern u32 hw_frame;                /* vertical blanks since the start */
 
 /* host.c, dc.c: what kernel.c calls */
 void plat_vblank_wait(void);        /* the game is idle: return at the next vertical blank */
+extern int plat_controls_late;      /* 1: the switches are read after the picture is made, with plat_controls, which sets IO_REG */
+void plat_controls(void);
+void tour_begin(s32 mode);          /* tour.c: the game plays by itself */
+void tour_frame(unsigned short* io);
+void tour_name(char* s);
+s32 game_still(void);
+extern int tour_mode, tour_match;
 void plat_frame(void);              /* the vertical blank work is done: draw, and set IO_REG for the next one */
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src);
 extern u32 hw_key_off;                                   /* sound.c: voices whose key went off during a tick */

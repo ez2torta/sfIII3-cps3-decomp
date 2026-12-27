@@ -31,6 +31,11 @@ extern s16 G_No0, G_No1, G_No2, G_No3;
 
 KOS_INIT_FLAGS(INIT_DEFAULT);
 
+static u32 scenes_sent, lag_cuts, lag_new;
+static u32 lag_long, sent_us;           /* pictures in a row that took two blanks; from the blank to the end of the last scene sent, the longest of late */
+#ifdef PERF
+static u32 lag_sum, lag_count;
+#endif
 static u32 frame_us, frame_max, frame_sum;
 static uint64_t frame_start;
 
@@ -259,6 +264,10 @@ static void settings(void) {
     scanlines = setup.scanlines;
     sound_lower = setup.volume == 3 ? 32 : setup.volume == 2 ? 16 : setup.volume == 1 ? 7 : 0;
     memcpy(hw_setting, setup.game, sizeof(hw_setting));
+#ifdef TOUR
+    menu_tour = TOUR;
+#endif
+    tour_begin(menu_tour);
     strips_off = setup.whole_tiles;
     if (setup.old_packing) {
         packed_budget = 0;
@@ -416,31 +425,83 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
 #endif
 }
 
-/* the same from a record of the packed tiles, straight into video memory: a table for each form */
-void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub) {
-    u32 bank = sub * 0x40404040u, head = *record++, form = head & 3, there = head >> 16, i;
+/* the same from a record of the packed tiles, straight into video memory */
+static inline __attribute__((always_inline)) u32 spread(u32 c) {
+    c |= c << 8;
+    return c | c << 16;
+}
+
+void vb_tile_packed(u32 a, u32 n, const u8* record, u32 sub) {
+    /* four dots of a bit each: FF where it is 1 */
+    static const u32 mask[16] = { 0, 0xFF, 0xFF00, 0xFFFF, 0xFF0000, 0xFF00FF, 0xFFFF00, 0xFFFFFF, 0xFF000000, 0xFF0000FF, 0xFF00FF00,
+                                  0xFF00FFFF, 0xFFFF0000, 0xFFFF00FF, 0xFFFFFF00, 0xFFFFFFFF };
+    u32 bank = sub * 0x40404040u, form = record[0] & 3, there = record[1] | record[2] << 8, i, ways = 0;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + VQ_BOOK + n * 256) & 0x7FFFFF)));
-    const u8* c = (const u8*)record;
+    const u8 *p = record + 3, *c;
     atlas_stale[a] = 3;
-    record += form == 0 ? 1 : form == 1 ? 4 : 0;
+    if (form) {
+        u32 at = 0;
+        for (i = there; i; at++) {      /* a byte for every four squares */
+            if (!(at & 3)) {
+                ways |= *p++ << at * 2;
+            }
+            i &= i - 1;
+        }
+    }
+    c = p;
+    p += form < 2 ? (record[0] >> 4) + 1 : 0;
+#define FOUR(v) (own[(v) & 3] | own[(v) >> 2 & 3] << 8 | own[(v) >> 4 & 3] << 16 | own[(v) >> 6] << 24 | bank)
     /* sixteen squares of 4x4 dots, two to a store queue */
     for (i = 0; i < 16; i++, q += 4, there >>= 1) {
         if (!(there & 1)) {
             q[0] = q[1] = q[2] = q[3] = bank;
-        } else if (form == 1) {
-#define FOUR(v) (c[(v) & 15] | c[(v) >> 4 & 15] << 8 | c[(v) >> 8 & 15] << 16 | c[(v) >> 12 & 15] << 24 | bank)
-            u32 v = record[0], w = record[1];
-            record += 2;
-            q[0] = FOUR(v); q[1] = FOUR(v >> 16); q[2] = FOUR(w); q[3] = FOUR(w >> 16);
         } else if (form == 0) {
-#define TWO(v) (c[(v) & 3] | c[(v) >> 2 & 3] << 8 | c[(v) >> 4 & 3] << 16 | c[(v) >> 6 & 3] << 24 | bank)
-            u32 v = *record++;
-            q[0] = TWO(v); q[1] = TWO(v >> 8); q[2] = TWO(v >> 16); q[3] = TWO(v >> 24);
+            const u8* own = c;
+            u32 v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3];
+            q[0] = FOUR(v0); q[1] = FOUR(v1); q[2] = FOUR(v2); q[3] = FOUR(v3);
+            p += 4;
         } else {
-#define SIX(v) (((v) & 63) | ((v) >> 6 & 63) << 8 | ((v) >> 12 & 63) << 16 | ((v) >> 18 & 63) << 24 | bank)
-            u32 x = record[0], y = record[1], z = record[2];
-            record += 3;
-            q[0] = SIX(x); q[1] = SIX(x >> 24 | y << 8); q[2] = SIX(y >> 16 | z << 16); q[3] = SIX(z >> 8);
+            u32 way = ways & 3;
+            ways >>= 2;
+            if (way == WAY_ONE) {
+                u32 v = *p++;
+                q[0] = q[1] = q[2] = q[3] = spread(form == 1 ? c[v] : v) | bank;
+            } else if (way == WAY_TWO) {
+                u32 x, y, v0, v1;
+                if (form == 1) {
+                    x = c[p[0] & 15]; y = c[p[0] >> 4]; p++;
+                } else {
+                    x = p[0]; y = p[1]; p += 2;
+                }
+                y = spread(x ^ y);
+                x = spread(x) | bank;
+                v0 = p[0]; v1 = p[1]; p += 2;
+                q[0] = x ^ (mask[v0 & 15] & y); q[1] = x ^ (mask[v0 >> 4] & y);
+                q[2] = x ^ (mask[v1 & 15] & y); q[3] = x ^ (mask[v1 >> 4] & y);
+            } else if (way == WAY_FOUR) {
+                u32 own[4], v0, v1, v2, v3;
+                if (form == 1) {
+                    own[0] = c[p[0] & 15]; own[1] = c[p[0] >> 4]; own[2] = c[p[1] & 15]; own[3] = c[p[1] >> 4]; p += 2;
+                } else {
+                    own[0] = p[0]; own[1] = p[1]; own[2] = p[2]; own[3] = p[3]; p += 4;
+                }
+                v0 = p[0]; v1 = p[1]; v2 = p[2]; v3 = p[3]; p += 4;
+                q[0] = FOUR(v0); q[1] = FOUR(v1); q[2] = FOUR(v2); q[3] = FOUR(v3);
+            } else if (form == 1) {
+#define PAIRS(a, b) (c[(a) & 15] | c[(a) >> 4] << 8 | c[(b) & 15] << 16 | c[(b) >> 4] << 24 | bank)
+                u32 v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3];
+                q[0] = PAIRS(v0, v1); q[1] = PAIRS(v2, v3);
+                v0 = p[4]; v1 = p[5]; v2 = p[6]; v3 = p[7];
+                q[2] = PAIRS(v0, v1); q[3] = PAIRS(v2, v3);
+                p += 8;
+            } else {
+#define SIX(v) (((v) & 63) | ((v) >> 6 & 63) << 8 | ((v) >> 12 & 63) << 16 | (v) >> 18 << 24 | bank)
+                u32 k;
+                for (k = 0; k < 4; k++, p += 3) {
+                    u32 v = p[0] | p[1] << 8 | p[2] << 16;
+                    q[k] = SIX(v);
+                }
+            }
         }
         if (i & 1) {
             sq_flush(q - 4);
@@ -453,7 +514,7 @@ void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub) {
         static u8 want[256];
         const volatile u32* v = (const volatile u32*)(atlas_at(a) + VQ_BOOK + n * 256);
         u32 k;
-        packed_dots((const u32*)c - 1, want);
+        packed_dots(record, want);
         for (k = 0; k < 64 && v[k] == ((want[k * 4] | want[k * 4 + 1] << 8 | want[k * 4 + 2] << 16 | (u32)want[k * 4 + 3] << 24) | bank); k++) {
         }
         diag.tile++;
@@ -816,14 +877,15 @@ static void perf_draw(void) {
     v[0] = hw_frame >> 8;
     v[1] = hw_frame;
     v[2] = (perf.late - late < 15 ? perf.late - late : 15) << 4 | (video_stats.no_time - no_time < 15 ? video_stats.no_time - no_time : 15);
-    v[3] = (video_stats.no_page - no_page < 15 ? video_stats.no_page - no_page : 15) << 4 | (video_stats.page >> 8 & 15);
+    v[3] = (lag_new ? 15 : video_stats.no_page - no_page < 14 ? video_stats.no_page - no_page : 14) << 4 | (video_stats.page >> 8 & 15);
     v[4] = video_stats.page;
+    lag_new = 0;
     v[5] = perf.prep / 100;
     v[6] = perf.draw / 100;             /* of the picture before */
     v[7] = perf.game / 20;
     v[8] = perf.gpu / 100;
     v[9] = video_stats.tiles / 2;
-    v[10] = perf.wait / 100;
+    v[10] = tour_mode ? tour_match + 1 : perf.wait / 100;
     v[11] = perf.start / 100;
     v[12] = video_stats.quads / 16;     /* so far: without the text */
     v[13] = G_No1 << 4 | (G_No2 & 15);
@@ -844,9 +906,14 @@ static void perf_draw(void) {
     turn = (turn + 1) & 3;
     pvr_txr_load(bars, bars_mem[turn], sizeof(bars));
     if (hw_frame - second >= 60) {
-        snprintf(s, 64, "FPS%3u PREP%2u.%u DRAW%2u.%u GPU%2u.%u GAME%2u.%u L%u T%u P%u", perf.shown * 60 / (hw_frame - second), perf_worst.prep / 1000, perf_worst.prep / 100 % 10,
+        snprintf(s, 64, "FPS%3u PREP%2u.%u DRAW%2u.%u GPU%2u.%u GAME%2u.%u L%u T%u P%u LAG%u.%02u C%u", perf.shown * 60 / (hw_frame - second), perf_worst.prep / 1000, perf_worst.prep / 100 % 10,
                  perf_worst.draw / 1000, perf_worst.draw / 100 % 10, perf_worst.gpu / 1000, perf_worst.gpu / 100 % 10, perf_worst.game / 1000, perf_worst.game / 100 % 10, perf.late - perf_worst.late,
-                 video_stats.no_time - perf_worst.no_time, video_stats.no_page - perf_worst.no_page);
+                 video_stats.no_time - perf_worst.no_time, video_stats.no_page - perf_worst.no_page, lag_count ? lag_sum / lag_count : 0, lag_count ? lag_sum * 100 / lag_count % 100 : 0, lag_cuts);
+        lag_cuts = 0;
+        lag_sum = lag_count = 0;
+        if (tour_mode && (G_No1 != 2 || (hw_frame / 60 & 3) == 0)) {
+            tour_name(s);
+        }
         memset(text, 0, sizeof(text));
         minifont_draw_str(text, 512, s);
         pvr_txr_load(text, text_mem, sizeof(text));
@@ -899,6 +966,12 @@ void vb_end(void) {
         pvr_list_finish();
     }
     pvr_scene_finish();
+    scenes_sent++;
+    {
+        s32 us = (int64_t)(timer_us_gettime64() - vblank);     /* below 0 when the grid of late frames is ahead */
+        us = us < 0 ? 0 : us > 40000 ? 40000 : us;
+        sent_us = (u32)us > sent_us ? (u32)us : sent_us - (sent_us - us) / 32;
+    }
 }
 
 /* the compressed graphics, from the disc */
@@ -1180,11 +1253,59 @@ s32 plat_time_up(void) {
     return (int64_t)(timer_us_gettime64() - vblank) > (more > limit ? more : limit);
 }
 
+/* how many blanks after its switches were read a picture is shown: 1, or 2 when the GPU has not finished at the first */
+
+static void lag_time(u32 flips) {
+    static u32 base, before, still, begun;
+    s32 waiting;
+    if (scenes_sent == before) {
+        if (++still > 4) {              /* nothing is on its way */
+            base = scenes_sent - flips;
+        }
+        return;
+    }
+    if (!begun) {
+        begun = 1;
+        base = before - flips;
+    }
+    still = 0;
+    before = scenes_sent;
+    waiting = scenes_sent - flips - base;
+    if (waiting >= 0 && waiting < 4) {
+        lag_long = waiting ? lag_long + 1 : 0;
+#ifdef PERF
+        lag_sum += 1 + waiting;
+        lag_count++;
+#endif
+    }
+}
+
+/* Once a picture is late, those after it wait for it to be shown before the GPU begins, and all take two blanks from then on.
+   One less, and they are in time again: when there is room for it, and when it is not seen. If no such moment comes in three
+   seconds, at any other; but if it does not last, less and less often. */
+static s32 lag_cut(void) {
+    static u32 cut, patience = 180;
+    if (lag_long < 20 || hw_frame - cut < 120 || sent_us + gpu_us > 15500) {
+        return 0;
+    }
+    if (!game_still()) {
+        if (lag_long < patience) {
+            return 0;
+        }
+        patience = hw_frame - cut > 1800 ? 180 : patience < 3600 ? patience * 2 : patience;
+    }
+    cut = hw_frame;
+    lag_long = 0;
+    return 1;
+}
+
 static void gpu_time(void) {
     pvr_stats_t st;
     u32 us;
     pvr_get_stats(&st);
     us = st.rnd_last_time / 1000;
+    lag_time(st.frame_count);
+    us = us > 40000 ? 40000 : us;
     gpu_us = us > gpu_us ? us : gpu_us - (gpu_us - us) / 32;
 }
 
@@ -1192,7 +1313,6 @@ static void gpu_time(void) {
 
 void plat_vblank_wait(void) {
     s32 touched = 0, late = (u32)pvr_get_vbl_count() != last;
-    frame_us = timer_us_gettime64() - frame_start;
     while ((u32)pvr_get_vbl_count() == last) {  /* the time left goes to the disc; a late frame does not wait again */
         if (!touched && timer_us_gettime64() - vblank > TOUCH_US) {
             touched = 1;
@@ -1223,7 +1343,21 @@ void plat_vblank_wait(void) {
     gpu_time();
 }
 
+/* The pads are asked at the blank, and take under a millisecond to answer: worth the wait, for what is there is a frame old */
+int plat_controls_late = 1;
+void plat_controls(void) {
+    while (maple_state.dma_in_progress && timer_us_gettime64() - vblank < 2000) {
+    }
+    if (tour_mode) {
+        tour_frame((u16*)hw_io_reg);
+    } else {
+        read_controls((u16*)hw_io_reg);
+    }
+    frame_start = timer_us_gettime64();
+}
+
 void plat_frame(void) {
+    frame_us = timer_us_gettime64() - frame_start;
     if (hw_frame > 2) {
         frame_sum += frame_us;
         if (frame_us > frame_max) {
@@ -1272,6 +1406,11 @@ void plat_frame(void) {
 #endif
         draw_start = timer_us_gettime64();
         wait_us = 0;
+    } else if (lag_cut()) {
+        lag_cuts++;
+        lag_new = 1;        /* for the meter: 15 pages missing */
+        draw_start = timer_us_gettime64();
+        wait_us = 0;
     } else if (!video_draw()) {
         skipped++;
         drawing_us = 4400;          /* this picture is lost: the next try may take longer, rather than lose more */
@@ -1295,7 +1434,6 @@ void plat_frame(void) {
         disc_pages = disc_us = ahead_pages = 0;
     }
 #endif
-    read_controls((u16*)hw_io_reg);
 #ifdef LOG
     {
         static u16 was[3];
@@ -1305,7 +1443,6 @@ void plat_frame(void) {
         }
     }
 #endif
-    frame_start = timer_us_gettime64();
 }
 
 int main(int argc, char** argv) {

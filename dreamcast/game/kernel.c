@@ -325,7 +325,8 @@ static void hw_copy(u16* dst, u8* src, u32 bytes) {
     }
 }
 
-static void vblank_interrupt(void) {
+/* whole: with the switches and the sound */
+static void vblank_interrupt(s32 whole) {
     BGW* bgw;
 
     vsync_flag = 1;
@@ -342,7 +343,9 @@ static void vblank_interrupt(void) {
     scroll_layers_finalize_frame();
     zoom_regs_update();
     if (!Cd_Error_Flag) {
-        switch_read_six_button();
+        if (whole) {
+            switch_read_six_button();
+        }
         dispenser_sw_read();
         dispenser_control();
         coin_in_sound_request();
@@ -370,8 +373,10 @@ static void vblank_interrupt(void) {
     }
     sprite_display_list_build();
     frame_ready = 0;
-    sound_driver_tick();
-    plat_sound();
+    if (whole) {
+        sound_driver_tick();
+        plat_sound();
+    }
     /* the free-running timer's compare interrupt, twice a frame: the second one samples the coins */
     frt_tick_count = 2;
     if (!test_flag) {
@@ -388,10 +393,26 @@ void hw_set_imask(s32 level) {
     in_interrupt = 1;
     video_dma_run();
     if (vsync_flag == 0 && frame_pass_count >= 3 && task_ran_flag == 0) {
-        plat_vblank_wait();
-        vblank_interrupt();
-        video_dma_run();
-        plat_frame();
+        /* The arcade's order is: blank, switches and picture, game. What is sent does not depend on the switches just read, so
+           with plat_controls_late the picture is made as soon as the game has finished, and the switches are read after the
+           wait: what is pressed shows two frames before. The game cannot tell. The sound keeps its beat, at the blank. */
+        if (plat_controls_late) {
+            vblank_interrupt(0);
+            video_dma_run();
+            plat_frame();
+            plat_vblank_wait();
+            plat_controls();
+            if (!Cd_Error_Flag) {
+                switch_read_six_button();
+            }
+            sound_driver_tick();
+            plat_sound();
+        } else {
+            plat_vblank_wait();
+            vblank_interrupt(1);
+            video_dma_run();
+            plat_frame();
+        }
     }
     in_interrupt = 0;
 }
@@ -436,7 +457,7 @@ void task_sleep(s32 frames) {
     if (plat_late(current_task - task_tbl)) {     /* here the arcade is still busy when the frame ends: the task sleeps after it */
         in_interrupt = 1;
         video_dma_run();
-        vblank_interrupt();
+        vblank_interrupt(1);
         video_dma_run();
         plat_frame();
         in_interrupt = 0;

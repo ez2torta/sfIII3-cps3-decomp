@@ -64,7 +64,7 @@ void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip);
 void vb_layer(u32 holes);                               /* what follows: solid quads, or those with holes (and the text) */
 
 /* the same as vb_tile from a record of ../tools/mktiles.py */
-void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub);
+void vb_tile_packed(u32 a, u32 n, const u8* record, u32 sub);
 
 /* the pages of its packed tiles that a match may keep: a fighter beyond that is unpacked from the graphics as before */
 extern u32 packed_budget;
@@ -72,31 +72,48 @@ extern u32 packed_on;           /* a bit for each fighter, and one for the effec
 void packed_changed(void);      /* after changing it */
 extern u32 strips_off;          /* 1: the backgrounds tile by tile */
 
-/* the 256 dots of a record, in the order of the PowerVR */
-static inline void packed_dots(const u32* record, u8* dots) {
-    u32 head = *record, form = head & 3, there = head >> 16, i, k;
-    const u8* colour = (const u8*)(record + 1);
-    const u8* c = colour + (form == 0 ? 4 : form == 1 ? 16 : 0);
-    for (i = 0; i < 256; i += 16) {
+/* a record of a tile (../tools/mktiles.py says how it is made): nothing to see, holes, no holes */
+#define PACKED_KIND(record) ((record)[0] >> 2 & 3)
+#define PACKED_MOST 256         /* no record is longer */
+enum { WAY_FULL, WAY_ONE, WAY_TWO, WAY_FOUR };      /* of a square of 4x4 dots */
+
+/* its 256 dots, in the order of the PowerVR */
+static inline void packed_dots(const u8* r, u8* dots) {
+    static const u8 ways[4][2] = { { 0, 0 }, { 1, 0 }, { 2, 1 }, { 4, 2 } };        /* colours, bits a dot */
+    u32 form = r[0] & 3, colours = (r[0] >> 4) + 1, there = r[1] | r[2] << 8, i, k, n = 0;
+    const u8 *way = r + 3, *colour, *c;
+    for (i = there; i; i &= i - 1) {
+        n++;
+    }
+    colour = way + (form ? (n + 3) / 4 : 0);
+    c = colour + (form < 2 ? colours : 0);
+    for (n = i = 0; i < 256; i += 16) {
+        u8* d = dots + i;
+        u32 w, own, bits;
         if (!(there >> (i / 16) & 1)) {
             for (k = 0; k < 16; k++) {
-                dots[i + k] = 0;
+                d[k] = 0;
             }
-        } else if (form == 0) {
+            continue;
+        }
+        w = form ? way[n / 4] >> n % 4 * 2 & 3 : WAY_FULL;
+        n++;
+        own = ways[w][0];
+        bits = own ? ways[w][1] : 2 + form * 2;
+        {
+            const u8* table = c;
+            c += form == 2 ? own : (own + 1) / 2;
             for (k = 0; k < 16; k++) {
-                dots[i + k] = colour[c[k / 4] >> (k % 4 * 2) & 3];
+                u32 v = 0, b = k * bits;
+                if (bits) {
+                    v = (c[b / 8] | (b % 8 + bits > 8 ? c[b / 8 + 1] << 8 : 0)) >> b % 8 & ((1 << bits) - 1);
+                }
+                if (own) {
+                    v = form == 2 ? table[v] : table[v / 2] >> v % 2 * 4 & 15;
+                }
+                d[k] = form == 2 ? v : colour[v];
             }
-            c += 4;
-        } else if (form == 1) {
-            for (k = 0; k < 16; k++) {
-                dots[i + k] = colour[c[k / 2] >> (k % 2 * 4) & 15];
-            }
-            c += 8;
-        } else {
-            for (k = 0; k < 16; k += 4, c += 3) {
-                u32 w = c[0] | c[1] << 8 | c[2] << 16;
-                dots[i + k] = w & 63; dots[i + k + 1] = w >> 6 & 63; dots[i + k + 2] = w >> 12 & 63; dots[i + k + 3] = w >> 18;
-            }
+            c += bits * 2;
         }
     }
 }

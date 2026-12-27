@@ -6,10 +6,16 @@ made ready in part, so that the console has little to do with them:
 
     directory pages  4096 entries of (where the transfer is in the graphics, where its block is in this file), by the first
     block pages      a block for each character DMA that a fighter's patterns ask for, none across two pages:
-                         u32 dictionary, u32 tiles, u16 where each record is (in words from the block's start)
-                         a record for each tile: u32 head (bits 0-1: 2, 4 or 6 bits a dot; bits 8-9: nothing to see, holes,
-                         no holes; bits 16-31: which squares of 4x4 dots have something), its 4 or 16 colours, and the
-                         dots of those squares in the order the PowerVR wants them
+                         u32 dictionary, u32 tiles, u16 where each record is (in bytes from the block's start), and where
+                         the last one ends
+                         a record for each tile, in bytes:
+                             bits 0-1 form, bits 2-3 kind (nothing to see, holes, no holes), bits 4-7 colours - 1 (forms 0, 1)
+                             2: which squares of 4x4 dots have something
+                             forms 1 and 2: 2 bits for each of those squares, its way, up to a whole byte
+                             forms 0 and 1: the tile's colours, up to 4 or 16
+                             the squares, their dots in the order the PowerVR wants them. In form 0, 2 bits a dot. In the
+                             others, as they are (4 bits a dot in form 1, 6 in form 2) or with colours of their own: one,
+                             two and a bit a dot, or four and 2 bits a dot. A colour takes 4 bits in form 1, a byte in form 2
 
 A transfer of more than 16 tiles has a block for each 16, and the nth is in the directory as n bytes further on.
 
@@ -20,13 +26,13 @@ from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
 
-PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 21
-GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage
+PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 23
+GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title and the menus
 # pages of the ROM with the effects of every match: hit marks, dust, the sparks and beams of the super arts
-COMMON = {1399, 1430, 1431, 1450, 1451, 1452, 1485, 1486}
+# and the words and letters of the K.O. and of the end of a round
+COMMON = {1390, 1395, 1399, 1430, 1431, 1450, 1451, 1452, *range(1412, 1420), *range(1485, 1497)}
 # and of one fighter, among the patterns of the effects: the lightning of Makoto's
-# and the blades and flashes of Ibuki's
-OWN = {16: {876, 877}, 7: {1390, 1413}}
+OWN = {16: set(range(876, 883))}
 KO = 0x209F880, 0x209F800, 0x14FF   # the rays behind the K.O. (akebono_initialize): source, dictionary, size
 gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
 order = twiddle_order(4)            # as twiddle[] in dc.c
@@ -46,6 +52,28 @@ for line in (REPO / "dreamcast" / "game" / "fighters.h").read_text().splitlines(
 assert len(tier_of) == FIGHTERS
 
 records = {}
+WAY_FULL, WAY_ONE, WAY_TWO, WAY_FOUR = range(4)
+squares = {}
+
+
+def square(dots, form):
+    """the way of a square of 16 dots and its bytes, the shortest; dots: numbers of the tile's colours in form 1"""
+    r = squares.get((dots, form))
+    if r is None:
+        own = sorted(set(dots))
+        if len(own) <= 4:
+            way, bits = (WAY_ONE, 0) if len(own) == 1 else (WAY_TWO, 1) if len(own) == 2 else (WAY_FOUR, 2)
+            own += own[-1:] * ({WAY_ONE: 1, WAY_TWO: 2, WAY_FOUR: 4}[way] - len(own))
+            if form == 2:
+                head = bytes(own)
+            else:
+                head = bytes([own[0]]) if way == WAY_ONE else bytes(own[i] | own[i + 1] << 4 for i in range(0, len(own), 2))
+            r = way, head + sum(own.index(c) << i * bits for i, c in enumerate(dots)).to_bytes(2 * bits, "little")
+        else:
+            bits = 4 if form == 1 else 6
+            r = WAY_FULL, sum(c << i * bits for i, c in enumerate(dots)).to_bytes(2 * bits, "little")
+        squares[dots, form] = r
+    return r
 
 
 def record(tile):
@@ -53,21 +81,24 @@ def record(tile):
     if r is None:
         dots = bytes(tile[order[k]] for k in range(256))
         colours = sorted(set(dots))
-        form, bits = (0, 2) if len(colours) <= 4 else (1, 4) if len(colours) <= 16 else (2, 6)
         holes = dots.count(0)
         kind = 0 if holes == 256 else 2 if holes == 0 else 1
         # the squares of 4x4 dots with something in them: 16 dots in a row in the PowerVR's order
         there = [i for i in range(16) if dots[i * 16:i * 16 + 16] != bytes(16)]
-        r = struct.pack("<I", form | kind << 8 | sum(1 << i for i in there) << 16)
-        if form < 2:
-            r += bytes(colours + [0] * ((4 if form == 0 else 16) - len(colours)))
-            at = {c: i for i, c in enumerate(colours)}
-        for i in there:
-            v = 0
-            for c in reversed(dots[i * 16:i * 16 + 16]):
-                v = v << bits | (at[c] if form < 2 else c)
-            r += v.to_bytes(2 * bits, "little")
-        records[tile] = r
+        at = {c: i for i, c in enumerate(colours)}
+        tries = []
+        for form in ([0] if len(colours) <= 4 else []) + ([1] if len(colours) <= 16 else [2]):
+            t = struct.pack("<BH", form | kind << 2 | (len(colours) - 1 if form < 2 else 0) << 4, sum(1 << i for i in there))
+            if form == 0:
+                t += bytes(colours)
+                for i in there:
+                    t += sum(at[c] << k * 2 for k, c in enumerate(dots[i * 16:i * 16 + 16])).to_bytes(4, "little")
+            else:
+                parts = [square(bytes(at[c] for c in dots[i * 16:i * 16 + 16]) if form == 1 else dots[i * 16:i * 16 + 16], form) for i in there]
+                t += sum(way << 2 * k for k, (way, _) in enumerate(parts)).to_bytes((len(parts) + 3) // 4, "little")
+                t += (bytes(colours) if form == 1 else b"") + b"".join(p for _, p in parts)
+            tries.append(t)
+        r = records[tile] = min(tries, key=len)
     return r
 
 
@@ -102,7 +133,7 @@ for cg in range(FIGHTERS * NUMBERS, 0x10000):
                     gfx.dec6(src, p[3], count * 256)
                 except ValueError:
                     continue
-                taken[ofs] = (0 if g in (FIGHTERS, 7) else 1, ofs, src, p[3], count, dictionary)
+                taken[ofs] = (0 if g == FIGHTERS else 1, ofs, src, p[3], count, dictionary)
 
 
 def add_long(taken, src, prep, size):
@@ -125,6 +156,17 @@ for n, runs_text in re.findall(r"\[SCENE_STAGE \+ (\d+)\] = \{ \(const u16\[\]\)
     prep, size, src = background[int(index[int(n)])]
     transfers.append({})
     add_long(transfers[-1], src, prep, size)
+# the title and the menus: the long transfers in their pages (where the dictionary is, tiles; the tiles are 256 bytes on)
+SCREENS = [(0x3658000, 5707), (0x3df0000, 1322), (0x3e40000, 1974), (0x3da8000, 1289), (0x37c0000, 1317), (0x3e22000, 852),
+           (0x3d90000, 753), (0x3d60000, 539), (0x3d04000, 2974), (0x1ff8000, 541)]
+for name in "TITLE", "MENUS":
+    runs_text = re.search(rf"\[SCENE_{name}\] = \{{ \(const u16\[\]\)\{{([^}}]*)\}}", (REPO / "dreamcast" / "game" / "scenes.h").read_text())[1]
+    v = [int(p) for p in runs_text.split(",") if p.strip()]
+    stage_pages.append({p for a, b in zip(v[0:-1:2], v[1:-1:2]) for p in range(a, a + b)})
+    transfers.append({})
+    for dictionary, count in SCREENS:
+        if dictionary // PAGE in stage_pages[-1]:
+            add_long(transfers[-1], (dictionary + 0x400100) >> 1, (dictionary + 0x400000) >> 1, count * 16 - 1)
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)
@@ -166,13 +208,13 @@ for g, mine in enumerate(transfers):
             for part in range(0, count, 16):
                 here = min(16, count - part)
                 recs = [record(bytes(data[i * 256:(i + 1) * 256])) for i in range(part, part + here)]
-                head = 8 + 2 * (here + (here & 1))
+                head = 8 + 2 * (here + 1)
                 offs, at = [], head
                 for r in recs:
-                    offs.append(at // 4)
+                    offs.append(at)
                     at += len(r)
-                block = struct.pack("<II", dictionary, count) + struct.pack(f"<{here}H", *offs)
-                block += bytes(head - len(block)) + b"".join(recs)
+                block = struct.pack("<II", dictionary, count) + struct.pack(f"<{here + 1}H", *offs, at) + b"".join(recs)
+                block += bytes(-len(block) % 4)
                 n = next((n for n, free in enumerate(room) if free >= len(block)), len(room))
                 if n == len(room):
                     room.append(PAGE)
@@ -213,7 +255,7 @@ h = ["/* made by ../tools/mktiles.py */", f"#define GFX_PAGES {pages}          /
      "/* where its transfers are in the graphics, and the pages of its blocks that are used in matches; of a stage, how many more they are */",
      f"static const u32 packed_range[{GROUPS}][2] = {{", "    " + " ".join(f"{{ {k[0]:#x}, {k[-1]:#x} }}," for k in keys), "};",
      f"static const u16 packed_size[{GROUPS}] = {{", "    " + " ".join(
-         f"{sum(b for r in runs[g][:2] for a, b in r) - (len(stage_pages[g - FIGHTERS - 1]) if g > FIGHTERS else 0)}," for g in range(GROUPS)), "};",
+         f"{max(0, sum(b for r in runs[g][:2] for a, b in r) - (len(stage_pages[g - FIGHTERS - 1]) if g > FIGHTERS else 0))}," for g in range(GROUPS)), "};",
      f"static const u16* const fighter_packed[{GROUPS}][WORTHS - 1] = {{"]
 for g in range(GROUPS):
     h.append("    { " + ", ".join("(const u16[]){ " + "".join(f"{a}, {b}, " for a, b in r) + "0 }" for r in runs[g]) + " },")

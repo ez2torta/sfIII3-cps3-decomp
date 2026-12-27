@@ -22,6 +22,7 @@ typedef unsigned int u32;
 #include "menu.h"
 
 SETUP setup;
+s32 menu_tour;
 const u8 action_bits[] = { 1, 2, 4, 8, 16, 32, 7, 56, 0 };
 
 static const char* const no_yes[] = { "NO", "SI" };
@@ -44,6 +45,9 @@ static const char* const rounds[] = { "como el arcade", "1 round", "3 rounds", "
 static const char* const bonus[] = { "como el arcade", "no", "si" };
 static const char* const event[] = { "como el arcade", "no", "si" };
 
+static u8 tour;                 /* not kept on the card: it is for once */
+static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)" };
+
 enum { TITLE, BYTE, MOVE, GAME, SAVE, RESET, START };
 typedef struct {
     u8 type, count;
@@ -65,6 +69,7 @@ static const ITEM items[] = {
     { MOVE, 32, "Mover horizontal", &setup.move_x },
     { MOVE, 16, "Mover vertical", &setup.move_y },
     { TITLE, 0, "-- Pruebas de velocidad --" },
+    { BYTE, 4, "Peleas solas", &tour, tours },
     { BYTE, 2, "Fondos", &setup.whole_tiles, backgrounds },
     { BYTE, 2, "Personajes", &setup.old_packing, fighters },
     { TITLE, 0, "-- Sonido --" },
@@ -117,7 +122,7 @@ static s32 sound_values(const SETUP* s) {
     s32 i;
     for (i = 0; i < ITEMS; i++) {
         const ITEM* t = &items[i];
-        if (t->type != BYTE && t->type != MOVE && t->type != GAME) {
+        if (t->value == &tour || (t->type != BYTE && t->type != MOVE && t->type != GAME)) {
             continue;
         }
         const u8* v = (const u8*)s + ((u8*)t->value - (u8*)&setup);
@@ -322,6 +327,7 @@ void menu_run(void) {
             note = "  Valores por defecto (sin guardar)";
         }
     }
+    menu_tour = tour;
     /* what starts the game here must not reach it */
     while (pad() & (CONT_START | CONT_A)) {
         vid_waitvbl();

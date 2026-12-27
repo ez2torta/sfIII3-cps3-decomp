@@ -242,7 +242,7 @@ u32 stage_budget = STAGE_BUDGET;
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static u32 stages_on;                   /* a bit for each stage */
+static u32 stages_on;                   /* a bit for each stage, for the title and for the menus */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
@@ -251,7 +251,7 @@ static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0x
 /* the stages go first: a look at their range is enough for the rest */
 void packed_changed(void) {
     u32 g, n = 0;
-    for (g = 0; g < 21; g++) {
+    for (g = 0; g < 23; g++) {
         if (stages_on >> g & 1) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
@@ -745,7 +745,7 @@ static u32 block_tick;
 /* ---- tiles made ready in part */
 
 /* The record of a tile of a stream, if the stream is in the directory. 0: it is not; wait: a page is on its way. */
-static const u32* packed_record(const STREAM* s, u32 at, u32* wait) {
+static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
     u32 g, low, high, mid, pos, key = s->src + (at >> 4);
     const u8* on;
     const u32 *e, *block;
@@ -789,18 +789,17 @@ static const u32* packed_record(const STREAM* s, u32 at, u32* wait) {
             return 0;
         }
         block = (const u32*)(page_look(pos / GFX_PAGE) + pos % GFX_PAGE);
-        if (block[0] == s->dict && block[1] == s->count) {
-            const u32* r = block + ((const u16*)(block + 2))[at & 15];
-            if (page_frame[pos / GFX_PAGE] == NONE) {       /* in video memory: it is read once */
-                static u32 copy[1 + 16 * 3] ALIGN(32);
-                u32 n = (r[0] & 3) == 0 ? 2 : (r[0] & 3) == 1 ? 5 : 1, i;
-                for (i = r[0] >> 16; i; i &= i - 1) {
-                    n += (r[0] & 3) + 1;
-                }
+        if (block[0] == s->dict && block[1] >= s->count) {
+            const u16* where = (const u16*)(block + 2) + (at & 15);
+            const u8* r = (const u8*)block + where[0];
+            if (page_frame[pos / GFX_PAGE] == NONE) {       /* in video memory: it is read once, by words */
+                static u32 copy[PACKED_MOST / 4 + 1] ALIGN(32);
+                const u32* from = (const u32*)((const u8*)block + (where[0] & ~3));
+                u32 n = (where[1] - (where[0] & ~3) + 3) >> 2, i;
                 for (i = 0; i < n; i++) {
-                    copy[i] = r[i];
+                    copy[i] = from[i];
                 }
-                return copy;
+                return (const u8*)copy + (where[0] & 3);
             }
             return r;
         }
@@ -821,7 +820,7 @@ static const u8* tile_pixels(u32 tile) {
     {
         /* the dots in their places, for who looks at them (the shapes of the shadows) */
         static u8 dots[256], out[256];
-        const u32* record = packed_record(s, at, &i);
+        const u8* record = packed_record(s, at, &i);
         if (i) {
             return 0;
         }
@@ -1072,7 +1071,7 @@ static s32 slot_get(u32 tile, u32 pal) {
     u32 s;
     s32 q;
     const u8* p;
-    const u32* record;
+    const u8* record;
     tile &= TILES - 1;
     for (s = tile_slot[tile]; s != NONE; s = slot_next[s]) {
         if (slot_pal[s] == pal) {
@@ -1113,7 +1112,7 @@ static s32 slot_get(u32 tile, u32 pal) {
         tile_slot[tile] = s;
         if (record) {
             vb_tile_packed(s >> 8, s & 255, record, q & 3);
-            slot_kind[s] = *record >> 8 & 3;
+            slot_kind[s] = PACKED_KIND(record);
         } else {
             vb_tile(s >> 8, s & 255, p, q & 3);
             slot_kind[s] = kind_of(p);
@@ -2077,7 +2076,7 @@ static const SEGMENT* strip_get(const u16* m, u32 seed) {
         static const u8 nothing[256];
         u32 tile = m[i * 2] >> 1 & (TILES - 1), gx = (seed & 1 ? 15 - i : i) ^ (!(flips & 0x1000) == !(seed & 1) ? 0 : 15), gy = row & 15, n, d;
         const u8* p = nothing;
-        const u32* record = 0;
+        const u8* record = 0;
         if (tile_stream[tile] != NONE) {
             record = packed_record(&stream[tile_stream[tile]], tile - stream[tile_stream[tile]].first, &k);
             if (k || (!record && !(p = tile_pixels(tile)))) {
@@ -2089,7 +2088,7 @@ static const SEGMENT* strip_get(const u16* m, u32 seed) {
         }
         if (record) {
             vb_tile_packed(row >> 4, d, record, bit[of[i]]);
-            d = *record >> 8 & 3;
+            d = PACKED_KIND(record);
             d = d == TILE_SOLID ? 256 : d == TILE_HOLES;
         } else {
             vb_tile(row >> 4, d, p, bit[of[i]]);

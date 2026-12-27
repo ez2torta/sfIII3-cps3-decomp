@@ -69,6 +69,16 @@ The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all t
 The menu draws 640 pixels across unless told to draw 1280: on the console, `../tools/pvrbench.c` (about 1000 tiles) took
 13 ms a picture at 640 and 24 ms at 1280. 16 bit textures in place of VQ gained 1 ms or less, and the opaque list 1 to 2.
 
+`tour.c` plays by itself (menu: "Peleas solas"; `TOUR=1` to 3 at build time, or in the environment of the PC bench with
+`FROM=n`): the six heaviest pairs, a pair for each fighter, or all 171, each on both sides, with super arts and a K.O. at the
+end. Match n is always the same match. The meter (`PERF=1`) shows its name and puts its number in the byte of the wait.
+
+The switches are read after the blank and the picture of what they do is made in the same frame (`plat_controls_late`), two
+frames earlier than in the arcade's order, which the PC bench keeps unless `LATEPAD=1`: the game goes through the same
+states. LAG in the meter is how many blanks later the picture is shown. Once one is late, KOS keeps all at 2 from then on:
+`lag_cut` leaves one out (C in the meter, 15 missing pages in the bars) while a blow holds both fighters, or between fights,
+or after three seconds without either. A switch is in the first list of sprites made after it is read.
+
 Unless the menu says otherwise, X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
 right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them, for tests.
 
@@ -178,7 +188,8 @@ were run too. On a real console only the start has been tried (see below).
 ## Packed tiles
 
 `../tools/mktiles.py` writes `gfx.bin`: the graphics as they were, then the fighters' tiles unpacked one by one and kept
-in 2, 4 or 6 bits a dot, without their empty 4x4 squares, with a directory for each fighter. The game takes a tile from
+in 2, 4 or 6 bits a dot, without their empty 4x4 squares, with a directory for each fighter. A square with one, two or up to four
+colours is kept with those alone, in 0, 1 or 2 bits a dot: a fighter takes 1.6 to 3.2 MB instead of 2.0 to 4.3. The game takes a tile from
 there instead of unpacking it from the start of its transfer (on the console, 11.7 µs a tile instead of 25, measured
 before the empty squares were left out). The picture is the same: `PACKED=all PICSUM=1` on the PC gives the numbers of the
 build without them. `PACKED=n` sets the pages a match may keep (0: none). A diagnostic build reads every packed tile back
@@ -236,6 +247,13 @@ The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, a
   (`plat_time_up`). Now the limit is what the PowerVR leaves of the two frames, 20.5 ms at most. Not measured yet.
 
 Reading the pages of a fighter's next poses ahead, found in the animation script, was tried: 95 pictures waited instead of 79.
+
+## Everything there before the fight
+
+With the smaller fighters the largest pair (Q and Hugo) is in memory whole, and there is room for the words of the K.O. and more
+effects (`COMMON`); what is hardly ever shown is read before the fight too (`load_gate`). On the PC, each fighter with each super art
+against one of six others, with a K.O. (57 matches, 88350 pictures): the picture before was held for the disc in 5. In twelve matches of
+the heaviest pairs, 21 of about 23400 instead of 73. How long the new squares take to unpack on the console is not measured yet.
 
 ## The rays behind the K.O.
 

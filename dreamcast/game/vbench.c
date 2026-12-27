@@ -83,7 +83,7 @@ void vb_tile(u32 a, u32 n, const u8* p, u32 sub) {
     }
 }
 
-void vb_tile_packed(u32 a, u32 n, const u32* record, u32 sub) {
+void vb_tile_packed(u32 a, u32 n, const u8* record, u32 sub) {
     u8 dots[256];
     s32 i;
     packed_dots(record, dots);

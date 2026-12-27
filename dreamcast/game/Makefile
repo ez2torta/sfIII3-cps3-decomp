@@ -43,7 +43,7 @@ ELF = $(OUT)/game-$(HOST)
 ifeq ($(HOST),san)
 GAME_FLAGS += -fsanitize=bounds,alignment
 endif
-PLAT = $(OBJ)/plat/kernel.o $(if $(filter dc,$(HOST)),$(OBJ)/plat/dc.o $(OBJ)/plat/menu.o,$(OBJ)/plat/host.o) $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o
+PLAT = $(OBJ)/plat/kernel.o $(if $(filter dc,$(HOST)),$(OBJ)/plat/dc.o $(OBJ)/plat/menu.o,$(OBJ)/plat/host.o) $(OBJ)/plat/cg_data.o $(if $(filter dc,$(HOST)),,$(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o) $(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o $(OBJ)/plat/tour.o
 STACK = $(if $(filter dc,$(HOST)),0x4000,0x20000)
 SND = $(OUT)/snd-$(if $(filter be,$(HOST)),be,le).bin
 CG = $(OUT)/cg-$(if $(filter be,$(HOST)),be,le).bin
@@ -86,7 +86,7 @@ $(OBJ)/plat/menu.o: menu.c menu.h hw.h
 	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -I. -idirafter $(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/dc.o: dc.c menu.h hw.h video.h sound.h load.h $(OUT)/packed.h $(SCRIPT)
-	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(PERF),-DPERF) $(if $(ALIGNCHECK),-DALIGNCHECK) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -I$(OUT) -idirafter $(GEN)/include -c -o $@ $<
+	$(KOS_CC) $(KOS_CFLAGS) -std=gnu11 -Wno-format -fno-strict-aliasing $(if $(CHECK),-DCHECK=$(CHECK)) $(if $(LOG),-DLOG) $(if $(PERF),-DPERF) $(if $(ALIGNCHECK),-DALIGNCHECK) $(if $(TOUR),-DTOUR=$(TOUR)) $(if $(DIAG),-DDIAG -DDIAG_SUMS='"$(abspath $(OUT))/gfxsums.bin"') $(if $(VIDEO),-DVIDEO=$(VIDEO)) $(if $(SCRIPT),-DSCRIPT='"$(SCRIPT)"') $(if $(FORCE),-DFORCE=$(FORCE)) -I. -I$(OUT) -idirafter $(GEN)/include -c -o $@ $<
 else
 $(ELF): $(OBJS) $(PLAT)
 	$(CC) -static -no-pie $(LINK_FLAGS) -o $@ $(OBJS) $(PLAT) -lm
@@ -105,7 +105,7 @@ $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %
 $(OBJ)/plat/host.o: host.c hw.h soft.h load.h video.h sound.h $(OUT)/packed.h
 	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"$(if $(filter be,$(HOST)),cgchar-be,cgall-$(HOST)).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -I$(OUT) -c -o $@ $<
 
-$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h $(OUT)/packed.h
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o $(OBJ)/plat/tour.o: $(OBJ)/plat/%.o: %.c video.h sound.h load.h hw.h scenes.h $(OUT)/packed.h
 	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(OUT) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)

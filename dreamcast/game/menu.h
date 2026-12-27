@@ -18,6 +18,7 @@ typedef struct {
 } SETUP;
 
 extern SETUP setup;
+extern s32 menu_tour;           /* tour_begin's mode */
 extern const u8 action_bits[];
 
 void menu_defaults(void);

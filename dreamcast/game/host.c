@@ -257,6 +257,10 @@ void lb_wait(void) {
 static u32 gates, gate_readings;
 
 /* TIGHT=n: only n tiles are unpacked in a frame, as when the console is short of time */
+int plat_controls_late;         /* LATEPAD=1 */
+void plat_controls(void) {
+}
+
 s32 plat_time_up(void) {
     static u32 frame, count;
     static s32 tight = -1;
@@ -470,6 +474,10 @@ void plat_frame(void) {
     if (force_hands_off) {
         p1 = p2 = sys = kicks = 0;
     }
+    if (tour_mode) {
+        tour_frame((u16*)hw_io_reg);
+        return;
+    }
     ((u16*)hw_io_reg)[0] = ~sys;
     ((u16*)hw_io_reg)[1] = ~(p2 << 8 | p1);
     ((u16*)hw_io_reg)[2] = ~kicks;
@@ -538,6 +546,11 @@ int main(int argc, char** argv) {
     if (getenv("STAGEB")) {
         extern u32 stage_budget;
         stage_budget = atoi(getenv("STAGEB"));
+    }
+    plat_controls_late = getenv("LATEPAD") != 0;
+    if (getenv("TOUR")) {                /* and FROM=n: from that match on */
+        tour_begin(atoi(getenv("TOUR")));
+        tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;
     }
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));

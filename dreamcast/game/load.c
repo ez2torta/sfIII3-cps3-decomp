@@ -27,7 +27,9 @@ typedef struct {
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
-#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20)
+/* those that have graphics made ready: the stages, and as if they were two more, the title and the menus */
+#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS)
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -176,7 +178,7 @@ static void plan_video(void) {
     }
     for (i = 0; i < PLAN && plan[i]; i++) {
         if (IS_STAGE(plan[i] - 1u)) {
-            video_plan_stage(plan[i] - 1 - SCENE_STAGE, scenes[plan[i] - 1].pages);
+            video_plan_stage(STAGE_NUMBER(plan[i] - 1u), scenes[plan[i] - 1].pages);
         }
     }
 }
@@ -239,7 +241,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if ((IS_STAGE(n) ? video_stage_ahead(n - SCENE_STAGE, scenes[n].pages, &job) : video_pages_ahead(scenes[n].pages, &job)) || sound_codes_ahead(scenes[n].codes, &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), scenes[n].pages, &job) : video_pages_ahead(scenes[n].pages, &job)) || sound_codes_ahead(scenes[n].codes, &job)) {
             return 1;
         }
     }
@@ -318,9 +320,9 @@ s32 load_gate(void) {
     if (G_No0 == G0_GAME && G_No1 == G1_AFTER_BONUS) {
         sound_keep(scenes[Bonus_Type == BONUS_PARRY ? SCENE_SEAN : SCENE_CAR].codes);
     }
-    /* what no match has shown yet can come later */
+    /* before a fight also what no match has shown yet, as far as it fits */
     gating = 1;
-    for (i = 0; i < 250 && (sound_missing(&job) || plan_job(2)); i++) {
+    for (i = 0; i < 250 && (sound_missing(&job) || plan_job(needs == PLAN ? 1 : 2)); i++) {
         if (i == 0) {
             sound_hush();
         }
