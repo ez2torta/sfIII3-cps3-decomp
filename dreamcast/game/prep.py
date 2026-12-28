@@ -54,6 +54,13 @@ for name, decl in (
 ):
     text(f"include/{name}.h", decl[:decl.index("(")] + "();", decl + ";")
 
+# ---- the training mode (train.c) looks at the hits, before and after, and at the health they take
+text("include/extern.h", "void task_sleep(s32 frames);", "void task_sleep(s32 frames);\nextern s32 train_on;\nvoid train_hits(s32 after);\nvoid train_hurt(PLW* wk);")
+text("src/HITCHECK.c", "    aiuchi_flag = 0;\n    if (hpq_in > 1) {", "    aiuchi_flag = 0;\n    if (train_on) {\n        train_hits(0);\n    }\n    if (hpq_in > 1) {")
+text("src/HITCHECK.c", "            check_result_extra();\n        }\n    }\n", "            check_result_extra();\n        }\n    }\n    if (train_on) {\n        train_hits(1);\n    }\n")
+for name, count in (("PLPDM", 2), ("PLPCA", 1)):
+    text(f"src/{name}.c", "wk->wu.vital_new -= wk->wu.dm_vital;", "if (train_on) {\n            train_hurt(wk);\n        }\n        wk->wu.vital_new -= wk->wu.dm_vital;", count)
+
 # ---- hardware: the memory map becomes arrays, the interrupt mask a call (hw.h, kernel.c)
 files["include/cps3.h"] = '#include "hw.h"\n'
 sub("include/extern.h", r"char \* _builtin_strcpy\(.*\n", "")

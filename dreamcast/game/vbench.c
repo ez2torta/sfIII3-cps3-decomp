@@ -9,6 +9,7 @@
 #include "video.h"
 #include "soft.h"
 #include "load.h"
+#include "train.h"
 
 static u8 tex[ATLASES][65536];          /* in the PowerVR's order */
 static u16 pal[ATLASES][256];
@@ -22,6 +23,7 @@ static u16 text[224][384];
  * 32x32 pixels and each list, the number of objects (a tile has room for 15, then takes more blocks of 15) */
 static u16 bins[2][15][20];
 static u32 layer, objects;
+u32 overlay;                            /* quads of the training mode in this picture */
 
 void vb_page_read(u32 page, u32 count, u8* const* dst) {
     for (; count; count--, page++) {
@@ -63,7 +65,7 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
     }
     memset(text, 0, sizeof(text));
     memset(bins, 0, sizeof(bins));
-    objects = 0;
+    objects = overlay = 0;
 }
 
 static u32 order_of(u32 x, u32 y) {
@@ -168,6 +170,48 @@ void vb_char_quad(u32 no, u32 n, s32 x, s32 y, u32 flip) {
             }
         }
     }
+}
+
+void vb_fill(s32 l, s32 t, s32 r, s32 b, u32 rgb) {
+    s32 x, y;
+    if (l < 0 || t < 0 || r > 384 || b > 224) {
+        plat_fatal("a fill out of the picture");
+    }
+    overlay++;
+    for (y = t; y < b; y++) {
+        for (x = l; x < r; x++) {
+            text[y][x] = 0x8000 | (rgb >> 19 & 31) | (rgb >> 11 & 31) << 5 | (rgb >> 3 & 31) << 10;
+        }
+    }
+}
+
+void vb_glyph(u32 c, s32 x, s32 y, u32 rgb) {
+    u8 dots[64];
+    s32 i, j;
+    train_glyph(c, dots);
+    overlay++;
+    for (j = 0; j < 8; j++) {
+        for (i = 0; i < 8; i++) {
+            if (dots[j * 8 + i] && (u32)(y + j) < 224 && (u32)(x + i) < 384) {
+                text[y + j][x + i] = 0x8000 | (dots[j * 8 + i] == 2 ? 0 : (rgb >> 19 & 31) | (rgb >> 11 & 31) << 5 | (rgb >> 3 & 31) << 10);
+            }
+        }
+    }
+}
+
+/* the picture as drawn, with what the training mode puts over it */
+void vbench_save(const char* name) {
+    FILE* f = fopen(name, "wb");
+    s32 x, y;
+    fprintf(f, "P6\n384 224\n255\n");
+    for (y = 0; y < 224; y++) {
+        for (x = 0; x < 384; x++) {
+            u32 c = text[y][x] ? text[y][x] : pix[y * (zoom_y << 10) >> 16][x * (zoom_x << 10) >> 16];
+            u8 o[3] = { (c & 31) << 3, (c >> 5 & 31) << 3, (c >> 10 & 31) << 3 };
+            fwrite(o, 1, 3, f);
+        }
+    }
+    fclose(f);
 }
 
 void vb_layer(u32 holes) {

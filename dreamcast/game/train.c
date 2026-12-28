@@ -1,0 +1,977 @@
+/*
+ * train.c  Training: a match between two that nobody loses, with what the game knows drawn over it
+ *
+ * The rules are the game's own. This presses buttons for player 2, fills gauges between moves, keeps the last blow from
+ * killing, and reads: the boxes are those that the hit detection has in its queue in that very frame (HITCHECK.c), and the
+ * frames are counted there too, one by one. Only the dummy's guard and parry are put into its command work right before
+ * the detection looks at it, and taken out after it, as if it had pressed in time.
+ */
+#include "structs.h"
+#include "work.h"
+#include "hw.h"
+#include "train.h"
+
+s32 train_on;
+
+/* ---- the options */
+
+enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, OPTIONS };
+enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
+enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
+enum { P_NO, P_ALL, P_CHANCE, P_RED };
+
+static const char* const no_yes[] = { "NO", "SI", 0 };
+static const char* const boxes_of[] = { "NO", "GOLPES", "TODAS", 0 };
+static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
+static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
+static const char* const guard_of[] = { "NO", "SIEMPRE", "TRAS EL PRIMER GOLPE", "AL AZAR", 0 };
+static const char* const parry_of[] = { "NO", "SIEMPRE", "AL AZAR", "ROJO: BLOQUEA Y PARRY", 0 };
+static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
+static const char* const life_of[] = { "100%", "50%", "10%", 0 };
+static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
+static const char* const stun_of[] = { "NORMAL", "NUNCA", 0 };
+static struct { const char* name; const char* const* names; s8 value; } option[OPTIONS] = {
+    { "SEGUIR" },
+    { "CAJAS DE GOLPE", boxes_of, 1 },
+    { "MEDIDOR DE CUADROS", no_yes, 1 },
+    { "HISTORIAL DE BOTONES", history_of, 1 },
+    { "DANIO Y COMBO", no_yes, 1 },
+    { "RIVAL", dummy_of },
+    { "GUARDIA", guard_of },
+    { "PARRY", parry_of },
+    { "ESCAPA DE AGARRES", no_yes },
+    { "LEVANTADA", rise_of },
+    { "VIDA", life_of },
+    { "BARRA DE SUPER", art_of, 1 },
+    { "MAREO", stun_of },
+    { "ESCENARIO AL ELEGIR" },
+    { "GRABAR AL RIVAL" },
+    { "VOLVER AL CENTRO" },
+    { "IR A LA ESQUINA" },
+    { "AVANZAR UN CUADRO" },
+    { "ELEGIR PERSONAJES" },
+};
+#define IS(o) (option[o].value)
+#define STAGES 21               /* 0: the game's choice; then stage - 1 */
+
+static s32 menu_open, cursor, stepping;
+static u32 ticks;               /* frames of the picture, also with the game stopped */
+
+/* ---- the switches */
+
+#define PAD_SHOTS 0x770
+#define PAD_START 0x1000
+#define PAD_LP 0x10
+#define PAD_LK 0x100
+
+/* up 1, down 2, left 4, right 8; LP MP HP 10 20 40, LK MK HK 100 200 400; start 1000 */
+static void pads_take(const u16* io, u32* p) {
+    u32 sys = (u16)~io[0], both = (u16)~io[1], kicks = (u16)~io[2];
+    p[0] = (both & 0x7F) | (kicks & 8 ? 0x100 : 0) | (kicks & 4 ? 0x200 : 0) | (kicks & 2 ? 0x400 : 0) | (sys & 0x1000);
+    p[1] = (both >> 8 & 0x7F) | (kicks & 0x10 ? 0x100 : 0) | (kicks & 0x20 ? 0x200 : 0) | (sys & 0x400) | (sys & 0x2000) >> 1;
+}
+
+static void pads_give(u16* io, const u32* p) {
+    u32 sys = (p[0] & 0x1000) | (p[1] & 0x1000) << 1 | (p[1] & 0x400), kicks;
+    kicks = (p[0] & 0x100 ? 8 : 0) | (p[0] & 0x200 ? 4 : 0) | (p[0] & 0x400 ? 2 : 0) | (p[1] & 0x100 ? 0x10 : 0) | (p[1] & 0x200 ? 0x20 : 0);
+    io[0] = ~sys;
+    io[1] = ~((p[1] & 0x7F) << 8 | (p[0] & 0x7F));
+    io[2] = ~kicks;
+}
+
+static s32 fighting(void) {
+    return G_No0 == G0_GAME && G_No1 == G1_FIGHT && G_No2 == G2_FIGHT && Allow_a_battle_f && !Break_Into;
+}
+
+/* ---- the history: what each player holds, and for how long */
+
+#define LINES 14
+typedef struct { u16 held; u8 frames; } HELD;
+static HELD history[2][LINES];
+
+static void history_add(s32 p, u32 held) {
+    HELD* h = history[p];
+    s32 i;
+    held &= 0xF | PAD_SHOTS;
+    if (h[0].frames && h[0].held == held) {
+        h[0].frames += h[0].frames < 99;
+        return;
+    }
+    for (i = LINES - 1; i > 0; i--) {
+        h[i] = h[i - 1];
+    }
+    h[0].held = held;
+    h[0].frames = 1;
+}
+
+/* ---- the frames: what each fighter is doing in each */
+
+enum { M_NONE, M_FREE, M_AIR, M_START, M_ACTIVE, M_END, M_OTHER, M_HIT, M_GUARD, M_HELD, M_PARRY };
+static const u32 cell_colour[] = { 0x101010, 0x404048, 0x5060A0, 0x20B050, 0xF03030, 0x3878F0, 0x8090A0, 0xF0C020, 0xB07820, 0xC040C0, 0x40E0E0 };
+#define CELLS 60
+static u8 cells[2][CELLS];
+static s32 cells_used, quiet;
+
+typedef struct {
+    s32 moving, count, first, last;             /* of the move so far: frames, the first and the last that could hit */
+    s16 kind, number, frame;
+    s32 startup, active, recovery;              /* of the last one that ended */
+    s32 free, since;                            /* free to act, and from which step */
+    s32 stopped;                                /* by a hit: this frame does not count */
+} TRACK;
+static TRACK track[2];
+s32 train_seen[8];             /* for the tests: of player 1's last move its frames to hit, to end and after; the advantage, and how
+                                 * many times player 2 was hit, guarded, parried and escaped a throw */
+static s32 steps, owed, owed_to, advantage, advantage_known;    /* a player was hit or guarded: who is free first */
+
+/* ---- the damage */
+
+static struct { s32 last, combo, hits, stun, best, quiet; } hurt[2];
+
+void train_hurt(PLW* wk) {
+    s32 p = wk->wu.id & 1;
+    s32 dm = wk->wu.dm_vital;
+    if (!fighting() && !stepping) {
+        return;
+    }
+    if (dm > 0) {
+        if (hurt[p].quiet) {
+            hurt[p].combo = hurt[p].hits = hurt[p].stun = 0;
+        }
+        hurt[p].quiet = 0;
+        hurt[p].last = dm;
+        hurt[p].combo += dm;
+        hurt[p].hits++;
+        hurt[p].stun += wk->wu.dm_piyo;
+        if (hurt[p].combo > hurt[p].best) {
+            hurt[p].best = hurt[p].combo;
+        }
+    }
+    if (dm >= wk->wu.vital_new) {       /* nobody dies here */
+        wk->wu.vital_new = dm + 1;
+    }
+    if (IS(O_STUN)) {
+        wk->wu.dm_piyo = 0;
+    }
+}
+
+/* ---- the boxes */
+
+enum { B_BODY, B_LIMB, B_PUSH, B_CAUGHT, B_CATCH, B_SPENT, B_ATTACK, BOX_KINDS };
+static const u32 box_colour[BOX_KINDS] = { 0x30A0FF, 0x40D0D0, 0x909090, 0xB060F0, 0xFFD020, 0x803030, 0xFF2020 };
+typedef struct { s16 l, r, b, t; u8 kind, family; } BOX;
+#define BOXES 96
+static BOX box[BOXES], shown[BOXES];   /* of this frame, and of the one before: the picture that goes out is a frame behind */
+static s32 boxes, shown_n;
+
+static void box_add(WORK* w, const s16* d, s32 kind) {
+    BOX* b = &box[boxes];
+    s32 x = d[0];
+    if (d[1] == 0 || boxes == BOXES) {
+        return;
+    }
+    if (w->rl_flag) {
+        x = -x - d[1];
+    }
+    b->l = w->xyz[0].disp.pos + x;
+    b->r = b->l + d[1];
+    b->b = w->xyz[1].disp.pos + base_y_pos + d[2];
+    b->t = b->b + d[3];
+    b->kind = kind;
+    b->family = w->my_family & 7;
+    boxes++;
+}
+
+static void boxes_show(void) {
+    s32 i;
+    for (i = 0; i < boxes; i++) {
+        shown[i] = box[i];
+    }
+    shown_n = boxes;
+}
+
+static s32 can_hit(WORK* w) {
+    s32 i;
+    if (w->cg_ja.atix) {
+        for (i = 0; i < 4; i++) {
+            if (w->h_att->att_box[i][1]) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void boxes_take(void) {
+    s32 n, i;
+    boxes = 0;
+    for (n = 0; n < hpq_in; n++) {
+        WORK* w = q_hit_push[n];
+        for (i = 0; i < 4; i++) {
+            box_add(w, w->h_bod->body_dm[i], B_BODY);
+        }
+        for (i = 0; i < 4; i++) {
+            box_add(w, w->h_han->hand_dm[i], B_LIMB);
+        }
+        if (w->work_id == 1) {
+            box_add(w, w->h_hos->hos_box, B_PUSH);
+            box_add(w, w->h_cau->cau_box, B_CAUGHT);
+            if (w->att_hit_ok) {
+                box_add(w, w->h_cat->cat_box, B_CATCH);
+            }
+        }
+        if (w->cg_ja.atix) {
+            for (i = 0; i < 4; i++) {
+                box_add(w, w->h_att->att_box[i], w->att_hit_ok ? B_ATTACK : B_SPENT);
+            }
+        }
+    }
+}
+
+/* what comes from player p this frame and can hit, itself or something it threw */
+static WORK* attack_of(s32 p, s32 thrown) {
+    s32 n;
+    for (n = 0; n < hpq_in; n++) {
+        WORK* w = q_hit_push[n];
+        if (w->att_hit_ok && can_hit(w)) {
+            if (w->work_id == 1 ? !thrown && w->id == p : thrown && ((WORK_Other*)w)->master_id == p) {
+                return w;
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---- each frame of the match */
+
+static s32 doing(s32 p) {
+    PLW* w = &plw[p];
+    TRACK* t = &track[p];
+    s32 rno = w->wu.routine_no[1], n = w->wu.routine_no[2], hits;
+    if (rno == PLAYER_DAMAGE) {
+        t->moving = 0;
+        if (n >= 4 && n <= 7) {         /* it may guard again all the while; what ends a hit's stun ends this too */
+            return w->wu.cg_type == 0xFF || w->wu.cg_type == 64 ? M_FREE : M_GUARD;
+        }
+        return w->guard_flag ? M_HIT : M_FREE;
+    }
+    if (rno == PLAYER_CAUGHT) {
+        t->moving = 0;
+        return M_HELD;
+    }
+    if (rno == PLAYER_NORMAL) {
+        t->moving = 0;
+        return n >= 31 && n <= 35 ? M_PARRY : w->guard_flag == 3 ? M_OTHER : w->wu.xyz[1].disp.pos > 0 ? M_AIR : M_FREE;
+    }
+    /* an attack or a throw: another one if its number changes, or if it goes back to its beginning after hitting */
+    if (!t->moving || t->kind != rno || t->number != n || (t->last && w->wu.cg_ix < t->frame && w->wu.routine_no[3] <= 1)) {
+        t->moving = 1;
+        t->kind = rno;
+        t->number = n;
+        t->count = t->first = t->last = 0;
+    }
+    t->frame = w->wu.cg_ix;
+    if (w->guard_flag == 0) {           /* its end can be cancelled into anything: it is over */
+        return M_FREE;
+    }
+    if (!t->stopped) {
+        t->count++;
+    }
+    hits = can_hit(&w->wu) || (w->wu.att_hit_ok && w->wu.h_cat->cat_box[1]) || (!t->first && attack_of(p, 1));
+    if (hits) {
+        t->first = t->first ? t->first : t->count;
+        t->last = t->count;
+        return M_ACTIVE;
+    }
+    return t->first ? M_END : M_START;
+}
+
+static void frames_count(void) {
+    static s32 before;
+    s32 p, d[2], was[2], i;
+    for (p = 0; p < 2; p++) {
+        TRACK* t = &track[p];
+        was[p] = t->moving;
+        d[p] = doing(p);
+        i = d[p] == M_FREE || d[p] == M_AIR;
+        if (was[p] && t->count && (i || !t->moving) && t->free == 0 && t->first) {
+            t->startup = t->first;
+            t->active = t->last - t->first + 1;
+            t->recovery = t->count - t->last;
+            if (p == 0) {
+                train_seen[0] = t->startup;
+                train_seen[1] = t->active;
+                train_seen[2] = t->recovery;
+            }
+            t->first = t->last = t->count = 0;
+        }
+        if (i && !t->free) {
+            t->since = steps;
+        }
+        t->free = i;
+        if (p == 1 && d[1] != before) {
+            train_seen[4] += d[1] == M_HIT;
+            train_seen[5] += d[1] == M_GUARD;
+            train_seen[6] += d[1] == M_PARRY;
+            train_seen[7] += before == M_HELD && plw[1].wu.routine_no[1] == PLAYER_NORMAL;
+        }
+        before = p ? d[1] : before;
+        if (d[p] == M_HIT || d[p] == M_GUARD) {
+            owed = 1;
+            owed_to = p ^ 1;
+        }
+    }
+    if (track[0].stopped && track[1].stopped) {
+        return;
+    }
+    steps++;
+    if (owed && track[0].free && track[1].free) {
+        owed = 0;
+        advantage = track[owed_to ^ 1].since - track[owed_to].since;
+        advantage_known = 1;
+        train_seen[3] = owed_to ? -advantage : advantage;
+    }
+    quiet = d[0] <= M_AIR && d[1] <= M_AIR ? quiet + 1 : 0;
+    if (quiet > 20) {           /* the meter stays as it is until something happens */
+        return;
+    }
+    if (quiet == 0 && cells_used < 0) {
+        cells_used = 0;
+    }
+    if (cells_used < CELLS) {
+        for (p = 0; p < 2; p++) {
+            cells[p][cells_used] = d[p];
+        }
+        cells_used++;
+    } else {
+        for (p = 0; p < 2; p++) {
+            for (i = 0; i < CELLS - 1; i++) {
+                cells[p][i] = cells[p][i + 1];
+            }
+            cells[p][CELLS - 1] = d[p];
+        }
+    }
+    if (quiet == 20) {
+        cells_used = -cells_used;       /* begins again with the next move, and until then is drawn */
+    }
+}
+
+static u32 dice = 1;
+static u32 chance(u32 n) {
+    dice = dice * 1103515245 + 12345;
+    return (dice >> 16) % n;
+}
+
+static s16 kept[7];
+static s32 put, luck, was_hit;
+static u16 luck_of;
+static u16 kept_lever;
+
+/* The attack that is about to be looked at, if any, against the dummy: it guards or parries it, whatever it is. The game
+ * decides the rest: nothing helps one that is hit, in the air or in a move */
+static void dummy_defend(void) {
+    static const u8 flag[5] = { 3, 4, 5, 6, 12 };
+    PLW* d = &plw[1];
+    WORK* a = attack_of(0, 0);
+    s32 guard = IS(O_GUARD), parry = IS(O_PARRY), i;
+    if (!a) {
+        a = attack_of(0, 1);
+    }
+    if (d->wu.routine_no[1] == PLAYER_DAMAGE && !(d->wu.routine_no[2] >= 4 && d->wu.routine_no[2] <= 7)) {
+        was_hit = 60;
+    } else if (was_hit) {
+        was_hit--;
+    }
+    if (!a || IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD) {
+        return;
+    }
+    if (a->attack_num != luck_of) {
+        luck_of = a->attack_num;
+        luck = chance(2);
+    }
+    if (parry == P_RED ? d->guard_chuu != 0 : parry == P_ALL || (parry == P_CHANCE && luck)) {
+        for (i = 0; i < 5; i++) {
+            kept[i] = d->cp->waza_flag[flag[i]];
+            d->cp->waza_flag[flag[i]] = 10;
+        }
+        put |= 1;
+    }
+    if (parry == P_RED || guard == G_ALL || (guard == G_AFTER && was_hit) || (guard == G_CHANCE && luck)) {
+        s32 left = plw[0].wu.xyz[0].disp.pos > d->wu.xyz[0].disp.pos;
+        kept_lever = d->cp->sw_lvbt;
+        d->cp->sw_lvbt &= ~(LEVER_ALL);
+        d->cp->sw_lvbt |= left ? LEVER_LEFT : LEVER_RIGHT;
+        if ((a->att.guard & 0x18) == 8 || ((a->att.guard & 0x18) == 0x18 && IS(O_DUMMY) == D_CROUCH)) {
+            d->cp->sw_lvbt |= LEVER_DOWN;
+        }
+        put |= 2;
+    }
+}
+
+static void dummy_restore(void) {
+    static const u8 flag[5] = { 3, 4, 5, 6, 12 };
+    s32 i;
+    if (put & 1) {
+        for (i = 0; i < 5; i++) {
+            if (plw[1].cp->waza_flag[flag[i]] == 10) {
+                plw[1].cp->waza_flag[flag[i]] = kept[i];
+            }
+        }
+    }
+    if (put & 2) {
+        plw[1].cp->sw_lvbt = kept_lever;
+    }
+    put = 0;
+}
+
+void train_hits(s32 after) {
+    s32 p;
+    if (!after) {
+        boxes_show();
+    }
+    if (!fighting() || EXE_flag || Game_pause) {
+        return;
+    }
+    if (after) {
+        dummy_restore();
+        for (p = 0; p < 2; p++) {
+            track[p].stopped = plw[p].wu.hit_stop != 0;
+        }
+        return;
+    }
+    boxes_take();
+    frames_count();
+    dummy_defend();
+    if (IS(O_TECH) && plw[1].wu.routine_no[1] == PLAYER_CAUGHT) {
+        plw[1].cat_break_reserve = 1;
+    }
+}
+
+/* ---- between the frames: the gauges, the clock, and player 2's hands */
+
+#define TAPE 900                /* 15 seconds */
+static u16 tape[TAPE];
+static s32 taped, playing, recording;
+
+static u32 turned(u32 held) {
+    return (held & ~0xC) | (held & 4) << 1 | (held & 8) >> 1;
+}
+
+static s32 dummy_right(void) {  /* it looks to the right */
+    return plw[0].wu.xyz[0].disp.pos >= plw[1].wu.xyz[0].disp.pos;
+}
+
+static void keep_filled(void) {
+    static const s16 life[3] = { 160, 80, 16 };
+    s32 p;
+    Counter_low = 40;                   /* the clock */
+    for (p = 0; p < 2; p++) {
+        SA_WORK* sa = &super_arts[p];
+        if (track[p].free) {
+            if (++hurt[p].quiet > 40) {
+                plw[p].wu.vital_new = life[IS(O_LIFE)];
+            }
+        } else {
+            hurt[p].quiet = 0;
+        }
+        if (IS(O_ART) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
+            sa->store = sa->store_max;
+            if (sa->gauge_type == SA_GAUGE_TIMER) {
+                sa->gauge.s.h = sa->gauge_len;
+            } else {
+                sa->gauge.i = 0;
+            }
+            sa_gauge_flash[p] |= 1;
+        }
+    }
+}
+
+static u32 dummy_hands(u32 pad2) {
+    PLW* d = &plw[1];
+    u32 h = 0;
+    switch (IS(O_DUMMY)) {
+    case D_CROUCH:
+        h = 2;
+        break;
+    case D_JUMP:
+        h = d->wu.xyz[1].disp.pos > 0 ? 0 : 1;
+        break;
+    case D_PAD:
+        return pad2;
+    case D_PLAY:
+        if (taped) {
+            playing = (playing + 1) % (taped + 30);     /* half a second between rounds */
+            h = playing < taped ? tape[playing] : 0;
+            h = dummy_right() ? h : turned(h);
+        }
+        break;
+    }
+    if (IS(O_RISE) && d->wu.routine_no[1] == PLAYER_DAMAGE && d->wu.routine_no[2] >= DAMAGE_AIR) {
+        h = ticks & 1 ? 2 : 0;
+    }
+    return h;
+}
+
+static void places(s32 a, s32 b) {
+    if (plw[0].wu.routine_no[1] != PLAYER_NORMAL || plw[1].wu.routine_no[1] != PLAYER_NORMAL) {
+        return;
+    }
+    plw[0].wu.xyz[0].disp.pos = a;
+    plw[1].wu.xyz[0].disp.pos = b;
+}
+
+/* as when a new challenger comes in: the game itself wipes the screen and goes to the player select */
+static void to_select(void) {
+    Break_Into = 1;
+    Stop_Combo = 1;
+    E_No0 = E0_FIGHT;
+    E_No1 = 1;
+    E_No2 = 0;
+    E_No3 = 0;
+    E_Timer = 1;
+    Sel_PL_Complete[0] = Sel_PL_Complete[1] = 0;
+    Sel_Arts_Complete[0] = Sel_Arts_Complete[1] = 0;
+    plw[1].wu.operator = 1;
+}
+
+/* the menu, with either pad; what went down in this frame */
+static void menu_frame(u32 down) {
+    s32 step = down & 8 ? 1 : down & 4 ? -1 : 0, o, n;
+    if (down & PAD_START) {
+        menu_open = 0;
+        return;
+    }
+    if (down & 3) {
+        cursor = (cursor + (down & 1 ? OPTIONS - 1 : 1)) % OPTIONS;
+        return;
+    }
+    o = cursor;
+    if (down & (PAD_LP | PAD_LK)) {
+        step = step ? step : 1;
+        switch (o) {
+        case O_GO:
+            menu_open = 0;
+            return;
+        case O_RECORD:
+            recording = 1;
+            taped = 0;
+            menu_open = 0;
+            return;
+        case O_CENTER:
+            places(bg_w.bgw[1].pos_x_work - 0x58, bg_w.bgw[1].pos_x_work + 0x58);
+            menu_open = 0;
+            return;
+        case O_CORNER:
+            places(bg_w.bgw[1].pos_x_work + 0x2000, bg_w.bgw[1].pos_x_work + 0x2000);
+            menu_open = 0;
+            return;
+        case O_STEP:
+            stepping = 1;
+            return;
+        case O_SELECT:
+            to_select();
+            menu_open = 0;
+            return;
+        }
+    }
+    if (step == 0) {
+        return;
+    }
+    if (o == O_STAGE) {
+        IS(o) = (IS(o) + STAGES + 1 + step) % (STAGES + 1);
+    } else if (option[o].names) {
+        for (n = 0; option[o].names[n]; n++) {
+        }
+        IS(o) = (IS(o) + n + step) % n;
+        if (o == O_DUMMY) {
+            playing = -1;
+        }
+    }
+}
+
+s32 train_paused(void) {
+    if (stepping == 1) {                /* one frame, and back */
+        stepping = 2;
+        return 0;
+    }
+    stepping = 0;
+    return menu_open;
+}
+
+void train_controls(u16* io) {
+    static u32 was, wait, repeat, since, phase_was;
+    u32 raw[2], p[2] = { 0, 0 }, any, down, phase = G_No0 << 8 | G_No1;
+    if (!train_on) {
+        return;
+    }
+    ticks++;
+    since = phase == phase_was ? since + 1 : 0;
+    phase_was = phase;
+    pads_take(io, raw);
+    any = raw[0] | raw[1];
+    down = any & ~was;
+    repeat = any == was && any & 15 ? repeat + 1 : 0;
+    if (repeat > 20 && repeat % 4 == 0) {
+        down |= any & 15;
+    }
+    was = any;
+    if (!any) {
+        wait = 0;
+    }
+    if (menu_open) {
+        if (!fighting()) {
+            menu_open = 0;
+        } else {
+            menu_frame(down);
+            wait = 1;                   /* what closes the menu does not reach the game */
+        }
+        if (stepping) {
+            p[0] = raw[0] & ~(PAD_LP | PAD_LK | PAD_START);
+            p[1] = dummy_hands(raw[1]);
+        }
+    } else if (fighting()) {
+        if (down & PAD_START && !wait) {
+            menu_open = 1;
+            if (recording) {
+                recording = 0;
+                IS(O_DUMMY) = D_PLAY;
+                playing = -1;
+            }
+        } else {
+            u32 mine = wait ? 0 : raw[0] & ~PAD_START;
+            plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording;
+            keep_filled();
+            if (recording) {            /* the first pad has player 2 */
+                if (mine || taped) {
+                    tape[taped++] = dummy_right() ? mine : turned(mine);
+                }
+                p[1] = mine;
+                if (taped == TAPE) {
+                    recording = 0;
+                    IS(O_DUMMY) = D_PLAY;
+                    playing = -1;
+                    wait = 1;
+                }
+            } else {
+                p[0] = mine;
+                p[1] = dummy_hands(raw[1] & ~PAD_START);
+            }
+            history_add(0, p[0]);
+            history_add(1, p[1]);
+        }
+    } else if (G_No0 == G0_GAME && G_No1 == G1_SELECT) {
+        /* the first pad chooses for player 1, then for player 2; the second can choose for itself at any time */
+        static s32 whose;
+        s32 now = SP_No[0][0] == 2 || SP_No[0][0] == 4 || (SP_No[0][0] < 5 && SP_No[1][0] != 2 && SP_No[1][0] != 4) ? 0 : 1;
+        if (now != whose) {
+            whose = now;
+            wait = 1;
+        }
+        p[whose] = wait ? 0 : raw[0] & ~PAD_START;
+        p[1] |= raw[1] & ~PAD_START;
+        Select_Timer = 48;
+        Unit_Of_Timer = 50;
+        if (IS(O_STAGE)) {
+            bg_w.stage = Battle_Country = IS(O_STAGE) - 1;
+        }
+        menu_open = recording = 0;
+        track[0].free = track[1].free = 0;
+        cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
+        hurt[0].best = hurt[1].best = hurt[0].combo = hurt[1].combo = 0;
+        track[0].startup = track[1].startup = 0;
+    } else if (G_No0 == G0_DEMO || G_No1 == G1_TITLE) {
+        /* both starts, in turn */
+        u32 t = since % 40;
+        p[0] = t >= 4 && t < 8 ? PAD_START : 0;
+        p[1] = t >= 14 && t < 18 ? PAD_START : 0;
+    } else {
+        p[0] = raw[0] & ~PAD_START;
+        p[1] = raw[1] & ~PAD_START;
+    }
+    if (G_No0 == G0_GAME && G_No1 == G1_SELECT && !(plw[0].wu.operator && plw[1].wu.operator)) {
+        u32 t = since % 40;
+        p[0] |= !plw[0].wu.operator && t >= 4 && t < 8 ? PAD_START : 0;
+        p[1] |= !plw[1].wu.operator && t >= 14 && t < 18 ? PAD_START : 0;
+    }
+    pads_give(io, p);
+}
+
+void train_option(s32 n, s32 value) {
+    if (n >= 0 && n < OPTIONS) {
+        IS(n) = value;
+    }
+}
+
+void train_begin(s32 on) {
+    train_on = on;
+    if (on) {
+        hw_setting[HW_FREE_PLAY] = 0;
+        hw_setting[HW_ROUNDS_2P] = 0;           /* one */
+    }
+}
+
+/* ---- the letters, 5x7, a byte a column with the top in bit 0 */
+
+static const u8 letters[64][5] = {
+    { 0, 0, 0, 0, 0 }, { 0, 0, 0x5F, 0, 0 }, { 0, 7, 0, 7, 0 }, { 0x14, 0x7F, 0x14, 0x7F, 0x14 }, { 0x24, 0x2A, 0x7F, 0x2A, 0x12 }, { 0x23, 0x13, 8, 0x64, 0x62 },
+    { 0x36, 0x49, 0x56, 0x20, 0x50 }, { 0, 8, 7, 3, 0 }, { 0, 0x1C, 0x22, 0x41, 0 }, { 0, 0x41, 0x22, 0x1C, 0 }, { 0x2A, 0x1C, 0x7F, 0x1C, 0x2A },
+    { 8, 8, 0x3E, 8, 8 }, { 0, 0x80, 0x70, 0x30, 0 }, { 8, 8, 8, 8, 8 }, { 0, 0, 0x60, 0x60, 0 }, { 0x20, 0x10, 8, 4, 2 },
+    { 0x3E, 0x51, 0x49, 0x45, 0x3E }, { 0, 0x42, 0x7F, 0x40, 0 }, { 0x72, 0x49, 0x49, 0x49, 0x46 }, { 0x21, 0x41, 0x49, 0x4D, 0x33 }, { 0x18, 0x14, 0x12, 0x7F, 0x10 },
+    { 0x27, 0x45, 0x45, 0x45, 0x39 }, { 0x3C, 0x4A, 0x49, 0x49, 0x31 }, { 0x41, 0x21, 0x11, 9, 7 }, { 0x36, 0x49, 0x49, 0x49, 0x36 }, { 0x46, 0x49, 0x49, 0x29, 0x1E },
+    { 0, 0, 0x14, 0, 0 }, { 0, 0x40, 0x34, 0, 0 }, { 0, 8, 0x14, 0x22, 0x41 }, { 0x14, 0x14, 0x14, 0x14, 0x14 }, { 0, 0x41, 0x22, 0x14, 8 }, { 2, 1, 0x59, 9, 6 },
+    { 0x3E, 0x41, 0x5D, 0x59, 0x4E }, { 0x7C, 0x12, 0x11, 0x12, 0x7C }, { 0x7F, 0x49, 0x49, 0x49, 0x36 }, { 0x3E, 0x41, 0x41, 0x41, 0x22 }, { 0x7F, 0x41, 0x41, 0x41, 0x3E },
+    { 0x7F, 0x49, 0x49, 0x49, 0x41 }, { 0x7F, 9, 9, 9, 1 }, { 0x3E, 0x41, 0x41, 0x51, 0x73 }, { 0x7F, 8, 8, 8, 0x7F }, { 0, 0x41, 0x7F, 0x41, 0 },
+    { 0x20, 0x40, 0x41, 0x3F, 1 }, { 0x7F, 8, 0x14, 0x22, 0x41 }, { 0x7F, 0x40, 0x40, 0x40, 0x40 }, { 0x7F, 2, 0x1C, 2, 0x7F }, { 0x7F, 4, 8, 0x10, 0x7F },
+    { 0x3E, 0x41, 0x41, 0x41, 0x3E }, { 0x7F, 9, 9, 9, 6 }, { 0x3E, 0x41, 0x51, 0x21, 0x5E }, { 0x7F, 9, 0x19, 0x29, 0x46 }, { 0x26, 0x49, 0x49, 0x49, 0x32 },
+    { 3, 1, 0x7F, 1, 3 }, { 0x3F, 0x40, 0x40, 0x40, 0x3F }, { 0x1F, 0x20, 0x40, 0x20, 0x1F }, { 0x3F, 0x40, 0x38, 0x40, 0x3F }, { 0x63, 0x14, 8, 0x14, 0x63 },
+    { 3, 4, 0x78, 4, 3 }, { 0x61, 0x59, 0x49, 0x4D, 0x43 }, { 0, 0x7F, 0x41, 0x41, 0 }, { 2, 4, 8, 0x10, 0x20 }, { 0, 0x41, 0x41, 0x7F, 0 }, { 4, 2, 1, 2, 4 }, { 0x40, 0x40, 0x40, 0x40, 0x40 }
+};
+
+void train_glyph(u32 c, u8* dots) {
+    static const s8 way[10][2] = { { 0, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 }, { -1, 0 }, { 0, 0 }, { 1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 } };
+    s32 x, y;
+    for (x = 0; x < 64; x++) {
+        dots[x] = 0;
+    }
+    for (y = 0; y < 7; y++) {
+        for (x = 0; x < 7; x++) {
+            s32 on;
+            if (c == 5) {
+                on = x >= 2 && x <= 4 && y >= 2 && y <= 4;
+            } else if (c >= 1 && c <= 9) {
+                /* a triangle whose point is where it goes */
+                s32 dx = way[c][0], dy = way[c][1], u = x - 3, v = y - 3, along = u * dx + v * dy, side = u * dy - v * dx;
+                side = side < 0 ? -side : side;
+                on = along >= -1 && side <= 2 - along;
+                on = dx && dy ? u * dx + v * dy >= 1 && u * dx >= -2 && v * dy >= -2 && u * dx <= 2 && v * dy <= 2 : on;
+            } else {
+                on = c >= 32 && c < 96 && x < 5 && letters[c - 32][x] >> y & 1;
+            }
+            if (on) {
+                dots[y * 8 + x] = 1;
+            }
+        }
+    }
+    for (y = 7; y > 0; y--) {           /* a shadow */
+        for (x = 7; x > 0; x--) {
+            if (!dots[y * 8 + x] && dots[(y - 1) * 8 + x - 1] == 1) {
+                dots[y * 8 + x] = 2;
+            }
+        }
+    }
+}
+
+/* ---- the drawing */
+
+#define WHITE 0xFFFFFF
+#define YELLOW 0xFFE040
+#define GREY 0xB0B0B8
+
+static s32 text(const char* s, s32 x, s32 y, u32 rgb) {
+    for (; *s; s++, x += 6) {
+        u32 c = (u8)*s;
+        c = c >= 'a' && c <= 'z' ? c - 32 : c;
+        if (c != ' ') {
+            vb_glyph(c, x, y, rgb);
+        }
+    }
+    return x;
+}
+
+static s32 number(s32 n, s32 x, s32 y, u32 rgb, s32 sign) {
+    char s[12];
+    s32 i = 11;
+    u32 v = n < 0 ? -n : n;
+    s[i] = 0;
+    do {
+        s[--i] = '0' + v % 10;
+        v /= 10;
+    } while (v && i > 1);
+    if (n < 0 || sign) {
+        s[--i] = n < 0 ? '-' : '+';
+    }
+    return text(s + i, x, y, rgb);
+}
+
+static s32 wrap(s32 v) {
+    v &= 0x3FF;
+    return v & 0x200 ? v - 0x400 : v;
+}
+
+static void fill(s32 l, s32 t, s32 r, s32 b, u32 rgb) {
+    l = l < 0 ? 0 : l;
+    t = t < 0 ? 0 : t;
+    r = r > 384 ? 384 : r;
+    b = b > 224 ? 224 : b;
+    if (l < r && t < b) {
+        vb_fill(l, t, r, b, rgb);
+    }
+}
+
+static void boxes_draw(s32 zx, s32 zy) {
+    s32 k, i;
+    for (k = 0; k < BOX_KINDS; k++) {
+        if (IS(O_BOXES) == 1 && (k == B_PUSH || k == B_CAUGHT)) {
+            continue;
+        }
+        for (i = 0; i < shown_n; i++) {
+            const BOX* b = &shown[i];
+            const u16* g = (const u16*)(hw_video_reg + b->family * 4);
+            s32 l, r, t, m;
+            if (b->kind != k) {
+                continue;
+            }
+            /* as video.c places a sprite, then its zoom */
+            l = wrap(b->l + (g[0] & 0x3FF) + 1);
+            r = l + b->r - b->l;
+            m = wrap(0x3FF - b->b - (g[1] & 0x3FF) - 17);
+            t = m - (b->t - b->b);
+            l = l * 64 / zx;
+            r = r * 64 / zx;
+            t = t * 64 / zy;
+            m = m * 64 / zy;
+            fill(l, t, r, t + 1, box_colour[k]);
+            fill(l, m - 1, r, m, box_colour[k]);
+            fill(l, t + 1, l + 1, m - 1, box_colour[k]);
+            fill(r - 1, t + 1, r, m - 1, box_colour[k]);
+        }
+    }
+}
+
+static void history_draw(s32 p, s32 left) {
+    static const char* const names[6] = { "LP", "MP", "HP", "LK", "MK", "HK" };
+    static const u8 way[16] = { 5, 8, 2, 5, 4, 7, 1, 4, 6, 9, 3, 6, 5, 8, 2, 5 };
+    s32 i, k, x, y = 56;
+    for (i = 0; i < LINES && history[p][i].frames; i++, y += 8) {
+        u32 h = history[p][i].held;
+        x = left;
+        number(history[p][i].frames, x + (history[p][i].frames < 10 ? 6 : 0), y, GREY, 0);
+        x += 14;
+        vb_glyph(way[h & 15], x, y, WHITE);
+        x += 9;
+        for (k = 0; k < 6; k++) {
+            if (h & (k < 3 ? 0x10 << k : 0x100 << (k - 3))) {
+                x = text(names[k], x, y, k < 3 ? 0x80C0FF : 0xFF9080) + 1;
+            }
+        }
+    }
+}
+
+#define METER_Y 180
+static void meter_draw(void) {
+    s32 p, i, n = cells_used < 0 ? -cells_used : cells_used, x = (384 - CELLS * 5) / 2;
+    if (n) {
+        fill(x - 1, METER_Y - 1, x + n * 5, METER_Y + 14, 0);
+    }
+    for (p = 0; p < 2; p++) {
+        s32 y = METER_Y + p * 7;
+        for (i = 0; i < n;) {           /* one strip for what is the same, and a line between the frames of a move */
+            s32 from = i, k = cells[p][i], j;
+            for (; i < n && cells[p][i] == k; i++) {
+            }
+            fill(x + from * 5, y, x + i * 5 - 1, y + 6, cell_colour[k]);
+            if (k >= M_START) {
+                for (j = from + 1; j < i; j++) {
+                    fill(x + j * 5 - 1, y, x + j * 5, y + 6, 0);
+                }
+            }
+        }
+    }
+    if (track[0].startup) {
+        s32 y = METER_Y - 10;
+        x = text("SALE ", x, y, GREY);
+        x = number(track[0].startup, x, y, WHITE, 0);
+        x = text("  ACTIVO ", x, y, GREY);
+        x = number(track[0].active, x, y, WHITE, 0);
+        x = text("  RECUPERA ", x, y, GREY);
+        x = number(track[0].recovery, x, y, WHITE, 0);
+        if (advantage_known) {
+            s32 v = owed_to ? -advantage : advantage;
+            x = text("  VENTAJA ", x, y, GREY);
+            number(v, x, y, v > 0 ? 0x60FF60 : v < 0 ? 0xFF7060 : WHITE, 1);
+        }
+    }
+}
+
+static void data_draw(void) {
+    s32 x = 250, y = 56;
+    if (IS(O_HISTORY) == 2) {
+        y = 46;
+        x = 130;
+    }
+    if (hurt[1].hits) {
+        s32 e = number(hurt[1].last, text("DANIO ", x, y, GREY), y, WHITE, 0);
+        if (IS(O_HISTORY) == 2) {
+            x = e + 10;
+        } else {
+            y += 8;
+        }
+        e = number(hurt[1].combo, text("COMBO ", x, y, GREY), y, YELLOW, 0);
+        text(")", number(hurt[1].hits, text(" (", e, y, GREY), y, GREY, 0), y, GREY);
+        if (IS(O_HISTORY) != 2) {
+            y += 8;
+            number(hurt[1].best, text("MAXIMO ", x, y, GREY), y, GREY, 0);
+            y += 8;
+            e = number(plw[1].py ? plw[1].py->now.quantity.h : 0, text("MAREO ", x, y, GREY), y, WHITE, 0);
+            number(plw[1].py ? plw[1].py->genkai : 0, text("/", e, y, GREY), y, GREY, 0);
+        }
+    }
+}
+
+static void menu_draw(void) {
+    s32 i, y = 22;
+    if (cursor == O_STEP) {             /* out of the way, to see */
+        fill(60, 208, 324, 222, 0x101828);
+        text("A: OTRO CUADRO   ARRIBA/ABAJO: MENU", 86, 211, WHITE);
+        return;
+    }
+    fill(38, 8, 346, 216, 0xE0B040);
+    fill(39, 9, 345, 215, 0x101828);
+    text("ENTRENAMIENTO", 153, 12, YELLOW);
+    for (i = 0; i < OPTIONS; i++, y += 9) {
+        u32 rgb = i == cursor ? WHITE : GREY;
+        if (i == cursor) {
+            fill(42, y - 1, 342, y + 8, 0x304870);
+        }
+        text(option[i].name, 48, y, rgb);
+        if (i == O_STAGE) {
+            if (IS(i)) {
+                number(IS(i) - 1, 200, y, rgb, 0);
+            } else {
+                text("EL DEL JUEGO", 200, y, rgb);
+            }
+        } else if (option[i].names) {
+            text(option[i].names[IS(i)], 200, y, rgb);
+        }
+    }
+    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, 205, GREY);
+}
+
+void train_draw(u32 zoom_x, u32 zoom_y) {
+    if (!train_on || !fighting()) {
+        return;
+    }
+    if (IS(O_BOXES)) {
+        boxes_draw(zoom_x, zoom_y);
+    }
+    if (IS(O_HISTORY)) {
+        history_draw(0, 4);
+        if (IS(O_HISTORY) == 2) {
+            history_draw(1, 300);
+        }
+    }
+    if (IS(O_METER)) {
+        meter_draw();
+    }
+    if (IS(O_DATA)) {
+        data_draw();
+    }
+    if (recording) {
+        s32 x = text("GRABANDO AL RIVAL ", 122, 46, 0xFF5040);
+        number((TAPE - taped) / 60, x, 46, WHITE, 0);
+    }
+    if (menu_open) {
+        menu_draw();
+    }
+}

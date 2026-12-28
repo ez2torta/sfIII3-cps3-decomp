@@ -23,6 +23,7 @@ typedef unsigned int u32;
 
 SETUP setup;
 s32 menu_tour;
+u8 menu_train;
 const u8 action_bits[] = { 1, 2, 4, 8, 16, 32, 7, 56, 0 };
 
 static const char* const no_yes[] = { "NO", "SI" };
@@ -46,6 +47,7 @@ static const char* const rounds[] = { "como el arcade", "1 round", "3 rounds", "
 static const char* const bonus[] = { "como el arcade", "no", "si" };
 static const char* const event[] = { "como el arcade", "no", "si" };
 
+static const char* const modes[] = { "arcade", "ENTRENAMIENTO" };     /* nor this */
 static u8 tour;                 /* not kept on the card: it is for once */
 static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)" };
 
@@ -61,6 +63,7 @@ typedef struct {
 #define OPTION(name, i, names) { GAME, sizeof(names) / sizeof(*names), name, &setup.game[i], names }
 static const ITEM items[] = {
     { START, 0, "EMPEZAR (o Start)" },
+    { BYTE, 2, "Modo", &menu_train, modes },
     { TITLE, 0, "-- Imagen --" },
     { BYTE, 2, "Frecuencia", &setup.arcade_hz, hz },
     { BYTE, 2, "Senal TV (sin VGA)", &setup.interlace, tv },
@@ -124,7 +127,7 @@ static s32 sound_values(const SETUP* s) {
     s32 i;
     for (i = 0; i < ITEMS; i++) {
         const ITEM* t = &items[i];
-        if (t->value == &tour || (t->type != BYTE && t->type != MOVE && t->type != GAME)) {
+        if (t->value == &tour || t->value == &menu_train || (t->type != BYTE && t->type != MOVE && t->type != GAME)) {
             continue;
         }
         const u8* v = (const u8*)s + ((u8*)t->value - (u8*)&setup);

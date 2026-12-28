@@ -10,6 +10,7 @@
 #include "hw.h"
 #include "video.h"
 #include "load.h"
+#include "train.h"
 
 #define ALIGN(n) __attribute__((aligned(n)))
 #define NONE 0xFFFF
@@ -2497,6 +2498,9 @@ s32 video_draw(void) {
         quads_draw();
     }
     draw_text();
+    if (train_on) {
+        train_draw(zx, zy);
+    }
     vb_end();
     return 1;
 }

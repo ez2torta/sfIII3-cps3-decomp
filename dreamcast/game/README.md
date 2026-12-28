@@ -10,6 +10,7 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
 | `dc.c` | the Dreamcast: KallistiOS, controls, text layer |
 | `host.c` | the same game on a PC without a screen, to check it |
 | `menu.c` | the settings screen before the game |
+| `train.c` | the training mode |
 | `video.c` | the picture, as quads; the same on the PC and the console |
 | `soft.c`, `vbench.c` | the reference picture, and the PC's drawing of the quads |
 | `../tools/mkgfx.py` | `gfx.bin`, the graphics ROMs |
@@ -81,6 +82,17 @@ second would be seen late. Discs 27 to 30 left pictures out to come back to 1; i
 
 Unless the menu says otherwise, X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
 right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them, for tests.
+
+## Training
+
+`train.c` (menu: "Modo", ENTRENAMIENTO; `TRAIN=1` at build time; `TRAIN="1:2 5:3"`, option:value, in the environment of the PC
+bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep.py` adds three calls to the game: before and after
+`hit_check_main_process`, and before life is taken away. With the mode off they do nothing.
+
+- **Boxes**: what the game tests, copied just before it does. The picture is one frame behind, so those of the frame before are drawn.
+  Some do not fit the drawing (the landing of a jumping attack keeps standing boxes): that is the game's own data.
+- **Meter**: startup counts the first active frame; frames stopped by a hit are not counted. Advantage is who can act first.
+- **Dummy**: guard and parry are put in the command work for the hit test only. The recording holds 900 frames of controller 1.
 
 ## Sound
 

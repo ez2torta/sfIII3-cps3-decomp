@@ -20,6 +20,7 @@ typedef struct {
 
 extern SETUP setup;
 extern s32 menu_tour;           /* tour_begin's mode */
+extern u8 menu_train;            /* the training mode, not the arcade's game */
 extern const u8 action_bits[];
 
 void menu_defaults(void);

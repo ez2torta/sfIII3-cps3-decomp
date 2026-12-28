@@ -25,6 +25,7 @@ typedef unsigned int u32;
 #include "video.h"
 #include "sound.h"
 #include "load.h"
+#include "train.h"
 #include "menu.h"
 
 extern s16 G_No0, G_No1, G_No2, G_No3;
@@ -289,6 +290,10 @@ static void settings(void) {
     menu_tour = TOUR;
 #endif
     tour_begin(menu_tour);
+#ifdef TRAIN
+    menu_train = TRAIN;
+#endif
+    train_begin(menu_train && !menu_tour);
     strips_off = setup.whole_tiles;
     if (setup.old_packing) {
         packed_budget = 0;
@@ -310,8 +315,10 @@ static void scanlines_load(void) {
  * game goes on, one frame each 100 ms. So quads stop before the end of the buffer, and if it happens all the same, the
  * screen says where it was */
 static u32 quads_room, quads_sent, quads_cut, stuck;
+static u32 over;                /* quads of the training mode so far in this picture */
 
 static void render_watch(void);
+static void letters_load(void);
 static void picture_init(void) {
     static pvr_init_params_t params = {
         { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_16 }, 384 * 1024, 0, 1, 0, 2, 0
@@ -336,6 +343,9 @@ static void picture_init(void) {
     }
     atlas_mem = pvr_mem_malloc(ATLASES * VQ_SIZE);
     char_mem = pvr_mem_malloc(512 * 32);
+    if (train_on) {
+        letters_load();
+    }
     spares = ((s32)pvr_mem_available() - 96 * 1024) / GFX_PAGE;     /* the rest is for what the tests show */
     spares = spares > GFX_SPARE ? GFX_SPARE : spares < GFX_SPARE_LEAST ? GFX_SPARE_LEAST : spares;
     spare_mem = pvr_mem_malloc(spares * GFX_PAGE);
@@ -596,6 +606,7 @@ void vb_begin(u32 zx, u32 zy, u16 back) {
     last_state = ~0u;
     pvr_set_bg_color((back & 31) / 31.0f, (back >> 5 & 31) / 31.0f, (back >> 10 & 31) / 31.0f);
     pvr_scene_begin();
+    over = 0;
     list_open = 0;
 }
 
@@ -695,7 +706,7 @@ static void quad(float l, float t, float r, float b, float z, float u0, float v0
 void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 flip, u32 order, s32 l, s32 t, s32 r, s32 b) {
     u32 at = twiddle[n];            /* the same order for tiles in an atlas as for pixels in a tile */
     float u0 = (at & 15) / 16.0f, v0 = ((at >> 4) * 16 + top) / 256.0f, du = 1 / 16.0f, dv = lines / 256.0f, z = depth(order * 2);
-    if (quads_sent + 600 >= quads_room) {      /* the last 600 are for the text */
+    if (quads_sent + (train_on ? 1200 : 600) >= quads_room) {      /* the last 600 are for the text */
         quads_cut++;
         return;
     }
@@ -721,7 +732,7 @@ void vb_part(u32 a, u32 n, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h, u32 f
 
 void vb_strip(u32 a, u32 row, u32 col, u32 cols, u32 top, u32 lines, s32 x, s32 y, u32 flip, u32 order) {
     float u0 = col / 16.0f, du = cols / 16.0f, v0 = (row * 16 + top) / 256.0f, dv = lines / 256.0f, z = depth(order * 2);
-    if (quads_sent + 600 >= quads_room) {
+    if (quads_sent + (train_on ? 1200 : 600) >= quads_room) {
         quads_cut++;
         return;
     }
@@ -781,6 +792,59 @@ void vb_char_quad(u32 no, u32 pal, s32 x, s32 y, u32 flip) {
         header_send(&hdr);
     }
     quad(pic_x + x * sx, pic_y + y * sy, pic_x + (x + 8) * sx, pic_y + (y + 8) * sy, 100000.0f, u0, v0, 1 - u0, 1 - v0);
+}
+
+/* ---- over the picture: the training mode's rectangles and letters */
+
+static pvr_ptr_t letter_mem;
+static pvr_sprite_hdr_t letter_hdr, fill_hdr;
+
+static void letters_load(void) {
+    static u16 out[TRAIN_GLYPHS][16] __attribute__((aligned(32)));
+    u8 dots[64];
+    u32 c, i;
+    pvr_sprite_cxt_t cx;
+    letter_mem = pvr_mem_malloc(sizeof(out));
+    if (!letter_mem) {
+        plat_fatal("video memory for the letters");
+    }
+    for (c = 0; c < TRAIN_GLYPHS; c++) {
+        train_glyph(c, dots);
+        for (i = 0; i < 64; i++) {
+            out[c][i / 4] |= dots[(twiddle[i] >> 4) * 8 + (twiddle[i] & 15)] << i % 4 * 4;
+        }
+    }
+    pvr_txr_load(out, letter_mem, sizeof(out));
+    pvr_set_pal_entry(32 * 16, 0);              /* after the 32 palettes of the text layer */
+    pvr_set_pal_entry(32 * 16 + 1, 0xFFFF);
+    pvr_set_pal_entry(32 * 16 + 2, 0x8000);
+    header_make(&letter_hdr, PVR_LIST_PT_POLY, PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(32) | PVR_TXRFMT_TWIDDLED, 8, (u32)letter_mem);
+    pvr_sprite_cxt_col(&cx, PVR_LIST_PT_POLY);
+    cx.gen.culling = PVR_CULLING_NONE;
+    pvr_sprite_compile(&fill_hdr, &cx);
+}
+
+static void over_quad(pvr_sprite_hdr_t* hdr, s32 l, s32 t, s32 r, s32 b, u32 rgb) {
+    const float sx = pic_w / 384.0f, sy = pic_h / 224.0f;
+    if (quads_sent + 50 >= quads_room) {
+        quads_cut++;
+        return;
+    }
+    quads_sent++;
+    last_state = ~0u;
+    hdr->argb = 0xFF000000 | rgb;
+    header_send(hdr);
+    quad(pic_x + l * sx, pic_y + t * sy, pic_x + r * sx, pic_y + b * sy, 110000.0f + over++ * 32, 0, 0, 1, 1);
+}
+
+void vb_fill(s32 l, s32 t, s32 r, s32 b, u32 rgb) {
+    over_quad(&fill_hdr, l, t, r, b, rgb);
+}
+
+void vb_glyph(u32 c, s32 x, s32 y, u32 rgb) {
+    pvr_sprite_hdr_t hdr = letter_hdr;
+    hdr.mode3 += c * 32 >> 3;
+    over_quad(&hdr, x, y, x + 8, y + 8, rgb);
 }
 
 /* what sticks out of the picture goes under a black frame */
@@ -1384,6 +1448,7 @@ void plat_controls(void) {
         tour_frame((u16*)hw_io_reg);
     } else {
         read_controls((u16*)hw_io_reg);
+        train_controls((u16*)hw_io_reg);
     }
     frame_start = timer_us_gettime64();
 }

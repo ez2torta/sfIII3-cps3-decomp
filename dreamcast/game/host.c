@@ -27,6 +27,7 @@
 #include "video.h"
 #include "sound.h"
 #include "load.h"
+#include "train.h"
 
 static u32 frames_wanted;
 static FILE* script;
@@ -379,6 +380,8 @@ s32 plat_late(s32 task) {
 }
 
 u32 vbench_sum(void);
+void vbench_save(const char* name);
+extern u32 overlay;
 static u32 bad_count, frozen;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
@@ -424,6 +427,22 @@ void plat_frame(void) {
             if (far && pic_dir && ++bad_count <= 12) {
                 soft_draw(name, 0);
                 vbench_compare(soft_out, &any, &far, bad);
+            }
+            if (train_on && want) {
+                vbench_save(name);
+            }
+            if (train_on) {
+                static u32 most;
+                static int seen[8];
+                extern int train_seen[8];
+                if (memcmp(seen, train_seen, sizeof(seen))) {
+                    memcpy(seen, train_seen, sizeof(seen));
+                    fprintf(stderr, "TRAIN %u move %d/%d/%d advantage %d; hit %d guarded %d parried %d escaped %d\n", hw_frame, seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6], seen[7]);
+                }
+                if (overlay > most) {
+                    most = overlay;
+                    fprintf(stderr, "OVERLAY %u quads at %u\n", most, hw_frame);
+                }
             }
             if (getenv("PICSUM")) {
                 fprintf(stderr, "PIC %u %08x\n", hw_frame, vbench_sum());
@@ -481,6 +500,7 @@ void plat_frame(void) {
     ((u16*)hw_io_reg)[0] = ~sys;
     ((u16*)hw_io_reg)[1] = ~(p2 << 8 | p1);
     ((u16*)hw_io_reg)[2] = ~kicks;
+    train_controls((u16*)hw_io_reg);
 }
 
 int main(int argc, char** argv) {
@@ -553,6 +573,15 @@ int main(int argc, char** argv) {
         tour_begin(atoi(getenv("TOUR")));
         tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;
         tour_arts = getenv("ARTS") ? atoi(getenv("ARTS")) : 0;
+    }
+    if (getenv("TRAIN")) {              /* the training mode; "5:3 6:1" sets options, as numbered in train.c */
+        const char* s = getenv("TRAIN");
+        int o, v, used;
+        train_begin(1);
+        while (sscanf(s, "%d:%d%n", &o, &v, &used) == 2) {
+            train_option(o, v);
+            s += used;
+        }
     }
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));

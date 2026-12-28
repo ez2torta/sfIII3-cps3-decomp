@@ -15,6 +15,7 @@
 #include "fighter.h"
 #include "hw.h"
 #include "load.h"
+#include "train.h"
 
 /* ---- memory map */
 
@@ -386,6 +387,18 @@ static void vblank_interrupt(s32 whole) {
     hw_frame++;
 }
 
+/* The menu of the training mode is open: the same picture again and again, and the sound, but not the game */
+static void stand_still(void) {
+    while (train_on && train_paused()) {
+        sound_driver_tick();
+        plat_sound();
+        hw_frame++;
+        plat_frame();
+        plat_vblank_wait();
+        plat_controls();
+    }
+}
+
 void hw_set_imask(s32 level) {
     imask = level;
     if (level >= 10 || in_interrupt) {
@@ -403,6 +416,7 @@ void hw_set_imask(s32 level) {
             plat_frame();
             plat_vblank_wait();
             plat_controls();
+            stand_still();
             if (!Cd_Error_Flag) {
                 switch_read_six_button();
             }
@@ -413,6 +427,7 @@ void hw_set_imask(s32 level) {
             vblank_interrupt(1);
             video_dma_run();
             plat_frame();
+            stand_still();
         }
     }
     in_interrupt = 0;

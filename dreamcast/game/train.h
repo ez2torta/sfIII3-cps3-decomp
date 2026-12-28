@@ -1,0 +1,25 @@
+/*
+ * TRAIN.H  the training mode (train.c)
+ */
+#ifndef TRAIN_H
+#define TRAIN_H
+
+extern s32 train_on;                    /* the mode was chosen in the menu */
+void train_begin(s32 on);
+void train_controls(u16* io);           /* the switches as read: takes the pads for its menu and gives player 2 its own */
+void train_option(s32 n, s32 value);     /* for the tests: as numbered in train.c */
+s32 train_paused(void);                 /* its menu is open: the game stands still */
+void train_draw(u32 zoom_x, u32 zoom_y);        /* over the picture, just before vb_end */
+
+/* what the game calls, by prep.py */
+void train_hits(s32 after);             /* before and after the hits of a frame are looked for */
+
+/* the letters: 8x8 dots of 0 (see through), 1 (the colour) or 2 (black). 1 to 9: the directions, as on a number pad */
+#define TRAIN_GLYPHS 96
+void train_glyph(u32 c, u8* dots);
+
+/* back end (dc.c, vbench.c), in pixels of the arcade's 384x224, without zoom; what comes later goes on top */
+void vb_fill(s32 l, s32 t, s32 r, s32 b, u32 rgb);
+void vb_glyph(u32 c, s32 x, s32 y, u32 rgb);
+
+#endif
