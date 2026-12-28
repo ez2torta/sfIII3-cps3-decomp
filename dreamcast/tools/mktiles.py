@@ -21,7 +21,7 @@ A transfer of more than 16 tiles has a block for each 16, and the nth is in the 
 
 After the fighters come the effects of every match, as one more, and then the stages, one each. The blocks of each are together, those of the graphics that are used most first (../game/fighters.h says which).
 """
-import array, re, struct, sys
+import array, bisect, re, struct, sys
 from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
@@ -141,39 +141,33 @@ def add_long(taken, src, prep, size):
     taken[ofs] = (0, ofs, src, prep, (size + 16) // 16, (prep << 1) - 0x400000)
 
 
-# Of the effects, those that the matches of different fighters used, in 38 matches played by tour.c (two with every fighter):
-# 10 pages of 33. Then those that only one group of them used, some fighter's own. The rest was never seen: it is read ahead
-# only if there is room.
-EFFECTS_HOT = [
-    (0x2b9883a, 0x2b988cc), (0x2b99264, 0x2b99264), (0x2bb801e, 0x2bbb188), (0x2bbd400, 0x2bbe18e),
-    (0x2c45100, 0x2c4624e), (0x2c48ada, 0x2c48ada), (0x2c4f632, 0x2c5277e), (0x2c5ccd4, 0x2c5f87c),
-    (0x2cb165a, 0x2cba036), (0x2cba088, 0x2cba530), (0x2cbacba, 0x2cbb856), (0x2cbc716, 0x2cbcdae),
-    (0x2d51100, 0x2d53fa8), (0x2d53ffe, 0x2d5be42), (0x2d5beb0, 0x2d5c638), (0x2d5c6f0, 0x2d5c74e),
-    (0x2d5c7c0, 0x2d5d498), (0x2d5d4e8, 0x2d5da68), (0x2d5dac0, 0x2d5e11e), (0x2d5e1be, 0x2d5e208),
-    (0x2d5e266, 0x2d5f21e), (0x2d5f238, 0x2d5f2a4), (0x2d5f2c2, 0x2d5f3d2), (0x2d5f422, 0x2d60094),
-    (0x2d60140, 0x2d63832), (0x2d6445e, 0x2d653e8), (0x2e6f2c6, 0x2e74da6), (0x2ebd100, 0x2ebd5a8),
-    (0x3d3f100, 0x3d3f100),
-]
-EFFECTS_SEEN = [
-    (0x2b72900, 0x2b72ad0), (0x2b72b52, 0x2b73e1a), (0x2b73e54, 0x2b73ec2), (0x2b73f10, 0x2b73fd4),
-    (0x2b74014, 0x2b75f92), (0x2b761d6, 0x2b762ba), (0x2b76382, 0x2b7640c), (0x2b9883a, 0x2b99354),
-    (0x2bb801e, 0x2bbc1e2), (0x2bbd400, 0x2bbe18e), (0x2c2ac26, 0x2c2c51e), (0x2c30cc6, 0x2c315d6),
-    (0x2c31cd2, 0x2c321ae), (0x2c32762, 0x2c3289a), (0x2c32a42, 0x2c32ea8), (0x2c351c0, 0x2c3b11c),
-    (0x2c3ff88, 0x2c4a1a6), (0x2c4c7d0, 0x2c4dbdc), (0x2c4f632, 0x2c52cce), (0x2c52cf2, 0x2c59fa8),
-    (0x2c5ccd4, 0x2c5f87c), (0x2cb165a, 0x2cba036), (0x2cba088, 0x2cba530), (0x2cbacba, 0x2cbb856),
-    (0x2cbc716, 0x2cbcdae), (0x2d51100, 0x2d5be42), (0x2d5beb0, 0x2d5c638), (0x2d5c6f0, 0x2d5c74e),
-    (0x2d5c7c0, 0x2d5d498), (0x2d5d4e8, 0x2d5da68), (0x2d5dac0, 0x2d5e11e), (0x2d5e1be, 0x2d5e208),
-    (0x2d5e266, 0x2d5f21e), (0x2d5f238, 0x2d5f2a4), (0x2d5f2c2, 0x2d5f3d2), (0x2d5f422, 0x2d60094),
-    (0x2d60140, 0x2d63832), (0x2d6445e, 0x2d653e8), (0x2e6f2c6, 0x2e75df6), (0x2e79076, 0x2e79772),
-    (0x2e79ea8, 0x2e7a396), (0x2e7bb1e, 0x2e7e91c), (0x2eaafee, 0x2eaafee), (0x2eae990, 0x2eaeb08),
-    (0x2eaeb7e, 0x2eaec4c), (0x2eaec7e, 0x2eb09b6), (0x2eb0c12, 0x2eb324e), (0x2eb3312, 0x2eb3438),
-    (0x2eb347e, 0x2eb3d42), (0x2eb3eca, 0x2eb421e), (0x2eb4282, 0x2eb4c38), (0x2eb4d76, 0x2eb4f5c),
-    (0x2eb4fba, 0x2eb57ca), (0x2eb5930, 0x2eb5b46), (0x2eb5b86, 0x2eb6312), (0x2eb63ba, 0x2eb6880),
-    (0x2eb68e4, 0x2eb6b6c), (0x2eb6bce, 0x2ebd6d2), (0x3d3f100, 0x3d3f100),
-]
-for ofs, t in transfers[FIGHTERS].items():
-    tier = next((n for n, runs in enumerate((EFFECTS_HOT, EFFECTS_SEEN)) if any(a <= ofs <= b for a, b in runs)), 2)
-    transfers[FIGHTERS][ofs] = (tier,) + t[1:]
+# What the matches used comes first. An effect of one fighter (or of two or three) is packed with that fighter's own graphics: of
+# the 33 pages that every match had ready, 8 are of everybody. The five largest fighters do not fit in pairs, so what no match
+# used of them is read ahead only if there is room.
+usage = {}
+for line in (REPO / "dreamcast" / "tools" / "usage.txt").read_text().splitlines():
+    if line[0] != "#":
+        name, runs_text = line.split(":")
+        usage[name] = [(int(a, 16), int(a, 16) + int(b, 16)) for a, b in (r.split("+") for r in runs_text.split())]
+
+
+def is_used(name, ofs):
+    runs = usage[name]
+    n = bisect.bisect_right(runs, (ofs, 1 << 32)) - 1
+    return n >= 0 and runs[n][0] <= ofs <= runs[n][1]
+
+
+for g in range(FIGHTERS):
+    if f"fighter {g}" in usage:
+        for ofs, t in transfers[g].items():
+            transfers[g][ofs] = (0 if is_used(f"fighter {g}", ofs) else 1 if t[0] == 0 else 2,) + t[1:]
+for ofs, t in list(transfers[FIGHTERS].items()):
+    names = [n.split()[1] for n in usage if n.startswith("effects") and is_used(n, ofs)]
+    transfers[FIGHTERS][ofs] = (0 if "all" in names else 1 if "some" in names else 2,) + t[1:]
+    for n in names:
+        if n not in ("all", "some"):
+            for g in map(int, n.split(",")):
+                transfers[g].setdefault(ofs, (0,) + t[1:])
 
 add_long(transfers[FIGHTERS], *KO)
 

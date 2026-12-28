@@ -75,9 +75,9 @@ end. Match n is always the same match. The meter (`PERF=1`) shows its name and p
 
 The switches are read after the blank and the picture of what they do is made in the same frame (`plat_controls_late`), two
 frames earlier than in the arcade's order, which the PC bench keeps unless `LATEPAD=1`: the game goes through the same
-states. LAG in the meter is how many blanks later the picture is shown. Once one is late, KOS keeps all at 2 from then on:
-`lag_cut` leaves one out (C in the meter, 15 missing pages in the bars) while a blow holds both fighters, or between fights,
-or after three seconds without either. A switch is in the first list of sprites made after it is read.
+states. LAG in the meter is how many blanks later the picture is shown, told by the PowerVR's own interrupt. Once one is late, KOS
+keeps all at 2 from then on, and it is left so: at 2 a picture that takes 20 ms is not noticed, and at 1 one or two in each
+second would be seen late. Discs 27 to 30 left pictures out to come back to 1; it did not last, and each was a step. A switch is in the first list of sprites made after it is read.
 
 Unless the menu says otherwise, X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
 right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them, for tests.
@@ -239,9 +239,8 @@ In a diagnostic build, `REG .. BAD` may count a few: the chip clears the key bit
 The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, and about 85 shown twice, which the meter does not count
 (they show when the time between pictures is compared with their frame numbers). Two causes:
 
-- Of the 33 pages of effects that every match had ready, 10 have those that different fighters use (`EFFECTS_HOT` in mktiles.py);
-  the others are read ahead only if there is room, which Hugo against Q did not have. A page missed once in a fight is kept.
-- A picture that comes late is followed at once by one left out (`lag_cut`), so that it is seen as one step and not two.
+- Of the 33 pages of effects that every match had ready, 8 are of everybody; the others are packed with the fighters that use them,
+  and what no match used of the five largest fighters comes last (`tools/usage.txt`, from some 200 matches of tour.c). A page missed once in a fight is kept.
 - With 240 lines the smaller pictures leave room for up to 90 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).
   Q's third super art is a group of its own, made ready only when it is chosen. The pads are asked 1.5 ms before the blank.
 - 64 of the 255 pages of graphics are in video memory, and one was brought back whole (32 KB, 5.2 ms) to use a tile of some 200 bytes

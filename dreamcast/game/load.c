@@ -312,6 +312,7 @@ static u32 gate_needs(void) {
 s32 load_gate(void) {
     static u32 was;
     u32 now = G_No0 << 16 | G_No1 << 8 | (G_No0 != G0_GAME && D_No0 == 1 && D_No1 <= 1), needs, i, waited = 0;
+    video_fight = G_No0 == G0_GAME && G_No1 == G1_FIGHT;
     if (now == was) {
         return 0;
     }

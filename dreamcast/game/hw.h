@@ -97,7 +97,6 @@ void plat_controls(void);
 void tour_begin(s32 mode);          /* tour.c: the game plays by itself */
 void tour_frame(unsigned short* io);
 void tour_name(char* s);
-s32 game_still(void);
 extern int tour_mode, tour_match;
 void plat_frame(void);              /* the vertical blank work is done: draw, and set IO_REG for the next one */
 void plat_chr_dma(u32 ctrl, u32 dst, u32 src);

@@ -14,7 +14,8 @@ COMMON = {1376, 1394, 1397, 1398, 1399, *range(1421, 1425), 1430, 1431, *range(1
 STAGES = range(1776, 1952)          # the backgrounds
 
 # seen in longer traces than the ones the table was made from: the end of the car, and its music
-MORE_PAGES = {"CAR": [169, *range(1437, 1441), 1445, 1446, 1505, 2007, 2029], "SEAN": [169]}
+MORE_PAGES = {"CAR": [169, *range(1437, 1441), 1445, 1446, 1505, 2007, 2029], "SEAN": [169],
+              "MENUS": [1472, 1473, 1482]}      # the pictures of the winner, and of the next stage
 MORE_CODES = {"CAR": [100, 143, 169, 120]}
 
 pages, codes = collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(lambda: collections.defaultdict(set))

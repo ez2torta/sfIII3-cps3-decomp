@@ -249,6 +249,7 @@ u32 stage_budget = STAGE_BUDGET;
 #define FOUND 1024
 static struct { u32 key, pos; } found[FOUND];
 
+u32 video_fight;                        /* load.c: two are fighting */
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
@@ -258,23 +259,23 @@ static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0x
 #define PACKED_COMMON (1 << 20)
 #define PACKED_STAGE 21                 /* the group of the first stage */
 
-/* the stages go first: a look at their range is enough for the rest. The title and the menus last: in a fight, nothing should
-   wait for their directory */
+/* The title and the menus go first, so that they do not wait for the directories of the fighters, which come later (in a fight
+   theirs is left out if it is not there). Then the stages: a look at their range is enough for the rest. */
 void packed_changed(void) {
     u32 g, n = 0;
+    for (g = 21; g < 23; g++) {
+        if (stages_on >> g & 1) {
+            packed_groups[n++] = PACKED_STAGE + g;
+        }
+    }
     for (g = 0; g < 24; g++) {
         if (stages_on >> g & 1 && g != 21 && g != 22) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
     }
-    for (g = 0; g < 21; g++) {
+    for (g = 0; g < 21; g++) {      /* 20, the effects, last: it has those of the fighters too, but not at hand */
         if (packed_on >> g & 1) {
             packed_groups[n++] = g;
-        }
-    }
-    for (g = 21; g < 23; g++) {
-        if (stages_on >> g & 1) {
-            packed_groups[n++] = PACKED_STAGE + g;
         }
     }
     packed_groups[n] = 0xFF;
@@ -819,6 +820,10 @@ static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
             }
         }
         pos = packed_directory[g][0] + low;
+        /* the menus are in the plan once a match is decided: the last blows must not wait for their directory */
+        if (video_fight && (g == PACKED_STAGE + 21 || g == PACKED_STAGE + 22) && page_frame[pos] == NONE && spare_find(pos) < 0) {
+            continue;
+        }
         if (preparing && !page_here(pos)) {
             *wait = 1;
             return 0;

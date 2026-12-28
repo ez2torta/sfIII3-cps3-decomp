@@ -31,9 +31,7 @@ extern s16 G_No0, G_No1, G_No2, G_No3;
 
 KOS_INIT_FLAGS(INIT_DEFAULT);
 
-static u32 scenes_sent, lag_cuts, lag_new;
-static u32 sent_last, frame_late;      /* the same of the last scene only; this frame began after its blank */
-static u32 lag_long, sent_us;           /* pictures in a row that took two blanks; from the blank to the end of the last scene sent, the longest of late */
+static u32 scenes_sent, frame_late;     /* this frame began after its blank */
 #ifdef PERF
 static u32 lag_sum, lag_count;
 #endif
@@ -313,6 +311,7 @@ static void scanlines_load(void) {
  * screen says where it was */
 static u32 quads_room, quads_sent, quads_cut, stuck;
 
+static void render_watch(void);
 static void picture_init(void) {
     static pvr_init_params_t params = {
         { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_8, PVR_BINSIZE_0, PVR_BINSIZE_16 }, 384 * 1024, 0, 1, 0, 2, 0
@@ -325,6 +324,7 @@ static void picture_init(void) {
     params.vertex_buf_size = setup.smooth ? 384 * 1024 : 352 * 1024;     /* 4500 quads: the list has 3072, and the text and meter 600 */
     quads_room = params.vertex_buf_size / 80;
     pvr_init(&params);
+    render_watch();
     pvr_set_pal_format(PVR_PAL_ARGB1555);
     for (i = 0; i < 256; i++) {
         s32 x = 0, y = 0;
@@ -904,9 +904,8 @@ static void perf_draw(void) {
     v[0] = hw_frame >> 8;
     v[1] = hw_frame;
     v[2] = (perf.late - late < 15 ? perf.late - late : 15) << 4 | (video_stats.no_time - no_time < 15 ? video_stats.no_time - no_time : 15);
-    v[3] = (lag_new ? 15 : video_stats.no_page - no_page < 14 ? video_stats.no_page - no_page : 14) << 4 | (video_stats.page >> 8 & 15);
+    v[3] = (video_stats.no_page - no_page < 15 ? video_stats.no_page - no_page : 15) << 4 | (video_stats.page >> 8 & 15);
     v[4] = video_stats.page;
-    lag_new = 0;
     v[5] = perf.prep / 100;
     v[6] = perf.draw / 100;             /* of the picture before */
     v[7] = perf.game / 20;
@@ -933,10 +932,9 @@ static void perf_draw(void) {
     turn = (turn + 1) & 3;
     pvr_txr_load(bars, bars_mem[turn], sizeof(bars));
     if (hw_frame - second >= 60) {
-        snprintf(s, 64, "FPS%3u PREP%2u.%u DRAW%2u.%u GPU%2u.%u GAME%2u.%u L%u T%u P%u LAG%u.%02u C%u", perf.shown * 60 / (hw_frame - second), perf_worst.prep / 1000, perf_worst.prep / 100 % 10,
+        snprintf(s, 64, "FPS%3u PREP%2u.%u DRAW%2u.%u GPU%2u.%u GAME%2u.%u L%u T%u P%u LAG%u.%02u", perf.shown * 60 / (hw_frame - second), perf_worst.prep / 1000, perf_worst.prep / 100 % 10,
                  perf_worst.draw / 1000, perf_worst.draw / 100 % 10, perf_worst.gpu / 1000, perf_worst.gpu / 100 % 10, perf_worst.game / 1000, perf_worst.game / 100 % 10, perf.late - perf_worst.late,
-                 video_stats.no_time - perf_worst.no_time, video_stats.no_page - perf_worst.no_page, lag_count ? lag_sum / lag_count : 0, lag_count ? lag_sum * 100 / lag_count % 100 : 0, lag_cuts);
-        lag_cuts = 0;
+                 video_stats.no_time - perf_worst.no_time, video_stats.no_page - perf_worst.no_page, lag_count ? lag_sum / lag_count : 0, lag_count ? lag_sum * 100 / lag_count % 100 : 0);
         lag_sum = lag_count = 0;
         if (tour_mode && (G_No1 != 2 || (hw_frame / 60 & 3) == 0)) {
             tour_name(s);
@@ -998,12 +996,6 @@ void vb_end(void) {
     }
     pvr_scene_finish();
     scenes_sent++;
-    {
-        s32 us = (int64_t)(timer_us_gettime64() - vblank);     /* below 0 when the grid of late frames is ahead */
-        us = us < 0 ? 0 : us > 40000 ? 40000 : us;
-        sent_last = us;
-        sent_us = (u32)us > sent_us ? (u32)us : sent_us - (sent_us - us) / 32;
-    }
 }
 
 /* the compressed graphics, from the disc */
@@ -1287,53 +1279,32 @@ s32 plat_time_up(void) {
 
 /* how many blanks after its switches were read a picture is shown: 1, or 2 when the GPU has not finished at the first */
 
-static u32 lag_cut_at;          /* the frame of the last picture left out */
+/* Told by the PowerVR itself: at the start of a frame, the last picture sent is done, or it has waited for the blank to begin.
+ * The count of pictures shown, which KallistiOS keeps, went wrong by one for whole fights. */
+static volatile u32 renders_done;
+static volatile uint64_t render_at;
+static asic_evt_handler_entry_t render_old;
 
-static void lag_time(u32 flips) {
-    static u32 base, before, still, begun;
-    s32 waiting;
-    if (scenes_sent == before) {
-        if (++still > 4) {              /* nothing is on its way */
-            base = scenes_sent - flips;
-        }
-        return;
-    }
-    if (!begun) {
-        begun = 1;
-        base = before - flips;
-    }
-    still = 0;
-    before = scenes_sent;
-    waiting = scenes_sent - flips - base;
-    /* After a blank one picture may be waiting, not two, and none some frames after one was left out: if more are counted, it
-     * is the count that is wrong. Medidor 29 said 3.00 through whole fights, and left out pictures for nothing. */
-    if (waiting < 0 || (waiting > 0 && !frame_late && sent_last + gpu_us <= 15500 && hw_frame - lag_cut_at - 4 < 4)) {
-        base += waiting;
-        waiting = 0;
-    } else if (waiting > 1 && !frame_late) {
-        base += waiting - 1;
-        waiting = 1;
-    }
-    lag_long = waiting ? lag_long + 1 : 0;
-#ifdef PERF
-    lag_sum += 1 + waiting;
-    lag_count++;
-#endif
+static void render_done(uint32_t code, void* data) {
+    (void)data;
+    renders_done++;
+    render_at = timer_us_gettime64();
+    render_old.hdl(code, render_old.data);
 }
 
-/* 1: this picture is to be left out. The one that came late was seen as a step already: right after it another is hardly
- * noticed, and later it would be a second step. If it was not long ago, the steps are too many: then it is better to stay as it
- * is until things are quiet, or both fighters are held by a blow. */
-static s32 lag_cut(void) {
-    if (lag_long < 2 || sent_last + gpu_us > 15500) {
-        return 0;
+static void render_watch(void) {
+    render_old = asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP, render_done, NULL);
+}
+
+static void lag_time(void) {
+#ifdef PERF
+    static u32 before;
+    if (scenes_sent != before && !frame_late) {
+        lag_sum += renders_done == scenes_sent && render_at < vblank ? 1 : 2;
+        lag_count++;
     }
-    if (hw_frame - lag_cut_at < 120 && lag_long < 180 && !(lag_long >= 20 && sent_us + gpu_us <= 15500 && game_still())) {
-        return 0;
-    }
-    lag_cut_at = hw_frame;
-    lag_long = 0;
-    return 1;
+    before = scenes_sent;
+#endif
 }
 
 static void gpu_time(void) {
@@ -1341,7 +1312,7 @@ static void gpu_time(void) {
     u32 us;
     pvr_get_stats(&st);
     us = st.rnd_last_time / 1000;
-    lag_time(st.frame_count);
+    lag_time();
     us = us > 40000 ? 40000 : us;
     gpu_us = us > gpu_us ? us : gpu_us - (gpu_us - us) / 32;
 }
@@ -1465,11 +1436,6 @@ void plat_frame(void) {
 #ifdef PERF
         perf.late++;
 #endif
-        draw_start = timer_us_gettime64();
-        wait_us = 0;
-    } else if (lag_cut()) {
-        lag_cuts++;
-        lag_new = 1;        /* for the meter: 15 pages missing */
         draw_start = timer_us_gettime64();
         wait_us = 0;
     } else if (!video_draw()) {

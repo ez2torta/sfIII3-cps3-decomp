@@ -152,11 +152,6 @@ static u32 hand_of(s32 p) {
     return out;
 }
 
-/* nobody sees a picture less now: both are held by a blow, or cannot move yet. Nor does it matter in the demo, but nobody plays */
-s32 game_still(void) {
-    return G_No0 == G0_GAME && (G_No1 != G1_FIGHT || !Allow_a_battle_f || (plw[0].wu.hit_stop && plw[1].wu.hit_stop));
-}
-
 /* ---- the matches */
 
 #define ALIVE 1800      /* frames in which nobody falls */
