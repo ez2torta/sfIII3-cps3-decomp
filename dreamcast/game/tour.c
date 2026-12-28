@@ -43,8 +43,10 @@ static void tour_pair(s32 n, s32* a, s32* b) {
     }
 }
 
+int tour_arts;                  /* the tests go round again with the other super arts: 0 to 2 */
+
 static s32 tour_art(s32 n, s32 p) {
-    s32 pair = n / 2;
+    s32 pair = n / 2 + tour_arts;
     return p ? (pair + n / 38 + 1) % 3 : (pair + n / 12) % 3;
 }
 

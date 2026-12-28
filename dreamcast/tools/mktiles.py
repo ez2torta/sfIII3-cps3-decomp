@@ -26,8 +26,8 @@ from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
 
-PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 26
-GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title, the menus, Q's third super art and the two bonus stages
+PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 27
+GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title, the menus, Q's third super art, the two bonus stages and what is only Gill's
 # pages of the ROM with the effects of every match: hit marks, dust, the sparks and beams of the super arts
 # and the words and letters of the K.O. and of the end of a round
 COMMON = {1390, 1395, 1399, 1430, 1431, 1450, 1451, 1452, *range(1412, 1420), *range(1485, 1497)}
@@ -207,6 +207,8 @@ stage_pages.append(set(range(490, 511)))       # Q with the third super art, amo
 transfers.append({})
 add_screen("CAR", BONUS)
 add_screen("SEAN", BONUS)
+stage_pages.append({*range(652, 682), *range(764, 768)})     # Gill's, among the patterns of the effects: how he comes, and how he goes
+transfers.append({})
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)

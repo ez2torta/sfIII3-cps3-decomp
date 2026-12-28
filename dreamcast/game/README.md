@@ -243,6 +243,8 @@ The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, a
   and what no match used of the five largest fighters comes last (`tools/usage.txt`, from some 200 matches of tour.c).
 - The two bonus stages have their graphics made ready as the stages do: the car took 50,000 to 80,000 tiles by the slow way.
 - In a fight nothing waits for the graphics of what comes after it (`video_fight`).
+- Gill was never read ahead, for his number is also that of nobody: 35 to 60 pictures of the last fight waited for the disc. What only
+  he shows (how he comes, and how he goes) is made ready too.
 - The tables of the fighters: one left in the middle of their room by an earlier match gave no place for a large one, and the
   other of the two was thrown out while the game used it. Now that is settled before the scene begins (`char_place`). A page missed once in a fight is kept.
 - With 240 lines the smaller pictures leave room for up to 90 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).

@@ -552,6 +552,7 @@ int main(int argc, char** argv) {
     if (getenv("TOUR")) {                /* and FROM=n: from that match on */
         tour_begin(atoi(getenv("TOUR")));
         tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;
+        tour_arts = getenv("ARTS") ? atoi(getenv("ARTS")) : 0;
     }
     if (getenv("STAGE")) {
         force_stage = atoi(getenv("STAGE"));

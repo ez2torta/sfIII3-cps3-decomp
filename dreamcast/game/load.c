@@ -18,21 +18,22 @@
 #include "video.h"
 
 enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
-       SCENES = SCENE_ENDING + 21, SCENE_Q_ART };
+       SCENES = SCENE_ENDING + 21, SCENE_Q_ART, SCENE_GILL };
 typedef struct {
     const u16* pages;
     const u16* codes;
 } SCENE;
 #include "scenes.h"
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
-#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : &scenes[what])
+static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
+#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : &scenes[what])
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
-/* those that have graphics made ready: the stages, and as if they were five more, the title, the menus, Q's third super art and the bonus stages */
+/* those that have graphics made ready: the stages, and as if they were six more, the title, the menus, Q's third super art, the bonus stages and what is only Gill's */
 #define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART \
-    || (what) == SCENE_CAR || (what) == SCENE_SEAN)
-#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) - SCENE_STAGE)
+    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL)
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -123,8 +124,14 @@ static u32 over;         /* the match has been decided */
 /* the two of the match, and what the art of one brings */
 static void add_pair(void) {
     s32 p;
-    add_fighter(My_char[0]);
-    add_fighter(My_char[1]);
+    for (p = 0; p < 2; p++) {
+        if (My_char[p] == PL_GILL && (G_No1 == G1_FIGHT || G_No1 == G1_NEXT_CPU)) {
+            add(FIGHTER + PL_GILL);         /* there both have been chosen: 0 is not nobody */
+            add(SCENE_GILL);
+        } else {
+            add_fighter(My_char[p]);
+        }
+    }
     for (p = 0; p < 2; p++) {
         if (My_char[p] == 18 && Super_Arts[p] == 2) {
             add(SCENE_Q_ART);
@@ -178,6 +185,14 @@ static void plan_game(void) {
             add(SCENE_Q_ART);
         }
         add_bonus(Bonus_Type);
+        break;
+    case G1_TITLE:
+        add(SCENE_TITLE);
+        add(SCENE_MENUS);
+        break;
+    case G1_GAME_OVER:              /* the title comes back after it */
+        add(SCENE_MENUS);
+        add(SCENE_TITLE);
         break;
     default:
         add(SCENE_MENUS);

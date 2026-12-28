@@ -253,7 +253,7 @@ u32 video_fight;                        /* load.c: two are fighting: a bit for t
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static u32 stages_on;                   /* a bit for each stage, for the title, for the menus, for Q's art and for the two bonus stages */
+static u32 stages_on;                   /* a bit for each stage, for the title, for the menus, for Q's art, for the two bonus stages and for Gill */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
@@ -268,7 +268,7 @@ void packed_changed(void) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
     }
-    for (g = 0; g < 26; g++) {
+    for (g = 0; g < 27; g++) {
         if (stages_on >> g & 1 && g != 21 && g != 22) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
@@ -313,7 +313,7 @@ static const u16* pages_of(u32 group, u32 tier) {
 }
 
 /* what most matches use: shadows, gauges, names; and hit marks, dust and sparks, which mktiles.py makes ready */
-static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1485, 1, 1421, 4, 1433, 4, 1961, 2, 0 };
+static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1401, 1, 1485, 1, 1421, 4, 1433, 4, 1961, 2, 0 };
 static const u16 effect_pages[] = { 1399, 1, 1430, 2, 1450, 3, 1485, 2, 1959, 2, 0 };
 
 static const u16* effects(void) {
@@ -827,7 +827,8 @@ static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
         pos = packed_directory[g][0] + low;
         /* What comes after a match is in the plan once it is decided (the menus, a bonus stage and Sean for it), and some of
            its graphics are the effects' too: the last blows must not wait for it. */
-        later = video_fight && (g < 20 ? !(video_fight >> g & 1) : g == PACKED_STAGE + 21 || g == PACKED_STAGE + 22 || g > PACKED_STAGE + 23);
+        later = video_fight && (g < 20 ? !(video_fight >> g & 1) : g == PACKED_STAGE + 21 || g == PACKED_STAGE + 22 || g == PACKED_STAGE + 24
+                || g == PACKED_STAGE + 25);
         if (later && !page_at_hand(pos)) {
             continue;
         }
