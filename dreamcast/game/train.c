@@ -6,12 +6,13 @@
  * frames are counted there too, one by one. Only the dummy's guard and parry are put into its command work right before
  * the detection looks at it, and taken out after it, as if it had pressed in time.
  */
+#include <string.h>
 #include "structs.h"
 #include "work.h"
 #include "fighter.h"
 #include "hw.h"
-#include "extra.h"
 #include "train.h"
+#include "video.h"
 
 s32 train_on;
 
@@ -55,19 +56,56 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "ELEGIR PERSONAJES" },
 };
 #define IS(o) (option[o].value)
-#ifdef EXTRA_STAGE
-#define STAGES 22               /* 0: the game's choice; then stage + 1, and the one of 2nd Impact */
-#else
-#define STAGES 21
-#endif
+#define STAGES 21               /* 0: the game's choice; then stage + 1; then those of 2nd Impact */
 
-/* ---- the stage of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
+/* ---- the stages of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
 
-s32 train_stage;
-const XFER extra_colours[2] = { { 0x4400000, 0x4000, 0xA80 }, { 0x4400A80, 0x14000, 0xA80 } };      /* page 2048 */
-#ifndef EXTRA_STAGE
-const u16 extra_map[1];
+typedef struct {
+    const char* name;
+    s16 host;                   /* the stage it is for the rest of the game */
+    BG_GFX gfx;
+    s32 speed[2][2];
+    s16 limit[2][6];
+    XFER colours[2];
+    u16 page;                   /* of gfx.bin: the colours, at 0x4000 the map and at 0x6000 its attributes */
+} EXTRA;
+#define EXTRA_DATA
+#include "extra.h"
+
+s32 train_stage;                /* + 1 */
+BG_GFX extra_gfx;
+XFER extra_colours[2];
+s32 extra_speed[3][2];
+s16 extra_limit[3][6];
+
+/* bg_initialize is about to use them */
+void extra_begin(void) {
+#if EXTRA_STAGES
+    const EXTRA* e = &extras[train_stage - 1];
+    extra_gfx = e->gfx;
+    memcpy(extra_colours, e->colours, sizeof(extra_colours));
+    memcpy(extra_speed, e->speed, sizeof(e->speed));
+    memcpy(extra_limit, e->limit, sizeof(e->limit));
 #endif
+}
+
+/* bg_cell_write, from the page. A tile: its code, and from bit 11 which of the attributes */
+void extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr) {
+#if EXTRA_STAGES
+    const u8* page = video_page(extras[train_stage - 1].page);
+    const u8* map = page + 0x4000 + (cell - 1) * 512;
+    u16* to = (u16*)((u8*)bg_w.bgw[layer].bg_address + ofs);
+    s32 x, y;
+    for (y = 0; y < 16; y++, to += 0x80) {
+        for (x = 0; x < 16; x++, map += 2) {
+            u32 tile = map[0] << 8 | map[1];
+            const u8* a = page + 0x6000 + (tile >> 11) * 2;
+            to[x * 2] = ((tile & 0x7FF) << 1) + (bg_w.scroll_cg_adr >> 7);
+            to[x * 2 + 1] = (a[0] << 8 | a[1]) + attr;
+        }
+    }
+#endif
+}
 
 void bg_base_move_common(void);
 void bg_move_common(void);
@@ -619,7 +657,7 @@ static void menu_frame(u32 down) {
         return;
     }
     if (o == O_STAGE) {
-        IS(o) = (IS(o) + STAGES + 1 + step) % (STAGES + 1);
+        IS(o) = (IS(o) + STAGES + EXTRA_STAGES + 1 + step) % (STAGES + EXTRA_STAGES + 1);
     } else if (option[o].names) {
         for (n = 0; option[o].names[n]; n++) {
         }
@@ -713,9 +751,15 @@ void train_controls(u16* io) {
         Select_Timer = 48;
         Unit_Of_Timer = 50;
         if (IS(O_STAGE)) {
-            bg_w.stage = Battle_Country = IS(O_STAGE) == 22 ? PL_KEN : IS(O_STAGE) - 1;     /* it was Ken's */
+            bg_w.stage = Battle_Country = IS(O_STAGE) - 1;
         }
-        train_stage = IS(O_STAGE) == 22;
+        train_stage = 0;
+#if EXTRA_STAGES
+        if (IS(O_STAGE) > STAGES) {
+            train_stage = IS(O_STAGE) - STAGES;
+            bg_w.stage = Battle_Country = extras[train_stage - 1].host;
+        }
+#endif
         menu_open = recording = 0;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -977,9 +1021,12 @@ static void menu_draw(void) {
         }
         text(option[i].name, 48, y, rgb);
         if (i == O_STAGE) {
-            if (IS(i) == 22) {
-                text("SAN FRANCISCO", 200, y, rgb);
-            } else if (IS(i)) {
+#if EXTRA_STAGES
+            if (IS(i) > STAGES) {
+                text(extras[IS(i) - STAGES - 1].name, 200, y, rgb);
+            } else
+#endif
+            if (IS(i)) {
                 number(IS(i) - 1, 200, y, rgb, 0);
             } else {
                 text("EL DEL JUEGO", 200, y, rgb);

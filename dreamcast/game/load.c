@@ -25,21 +25,19 @@ typedef struct {
     const u16* codes;
 } SCENE;
 #include "scenes.h"
+#include "extra.h"
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
-#ifdef EXTRA_STAGE
-static const SCENE extra = { (const u16[]){ 2048, EXTRA_STAGE, 0 }, (const u16[]){ 10, 11, 0 } };        /* with Ken's music */
-#else
-#define extra scenes[SCENE_FIGHT]
-#endif
+static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact. The music is the stage's that the game believes in */
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
-#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) == SCENE_EXTRA ? &extra : &scenes[what])
+#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) >= SCENE_EXTRA ? &extra[(what) - SCENE_EXTRA] : &scenes[what])
+#define MUSIC_OF(what) ((what) >= SCENE_EXTRA ? scenes[SCENE_STAGE + bg_w.stage].codes : SCENE_OF(what)->codes)
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
 /* those that have graphics made ready: the stages, and as if they were six more, the title, the menus, Q's third super art, the bonus stages and what is only Gill's */
 #define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART \
-    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL || (what) == SCENE_EXTRA)
-#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) == SCENE_EXTRA ? 27 : (what) - SCENE_STAGE)
+    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL || ((what) >= SCENE_EXTRA && (what) < FIGHTER))
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) >= SCENE_EXTRA ? 27 + (what) - SCENE_EXTRA : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -68,7 +66,7 @@ static void add_fighter(u32 fighter) {
 
 static void add_stage(s32 stage) {
     if (train_stage && G_No0 == G0_GAME) {
-        add(SCENE_EXTRA);
+        add(SCENE_EXTRA + train_stage - 1);
     } else if (stage >= 0 && stage <= 20) {
         add(SCENE_STAGE + stage);
     }
@@ -235,9 +233,10 @@ static void plan_sound(void) {
         u32 what = plan[i] - 1;
         if (what >= FIGHTER) {
             groups[n++] = what - FIGHTER;
-        } else if ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || what == SCENE_EXTRA) {
-            for (k = 0; SCENE_OF(what)->codes[k] && c < 15; k++) {
-                codes[c++] = SCENE_OF(what)->codes[k];
+        } else if ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || what >= SCENE_EXTRA) {
+            const u16* music = MUSIC_OF(what);
+            for (k = 0; music[k] && c < 15; k++) {
+                codes[c++] = music[k];
             }
         }
     }
@@ -284,7 +283,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(SCENE_OF(n)->codes, &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(MUSIC_OF(n), &job)) {
             return 1;
         }
     }

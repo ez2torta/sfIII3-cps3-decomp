@@ -122,4 +122,6 @@ static inline void packed_dots(const u8* r, u8* dots) {
 }
 void vb_end(void);
 
+const u8* video_page(u32 page);         /* a page of gfx.bin, read now if it is not there. Good until another is asked for */
+
 #endif

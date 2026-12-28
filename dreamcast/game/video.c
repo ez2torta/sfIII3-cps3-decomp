@@ -163,6 +163,10 @@ static const u8* page_get(u32 page) {
     return frame_mem[page_frame[page]];
 }
 
+const u8* video_page(u32 page) {
+    return page_get(page);
+}
+
 /* The same to read only a little of it: it may stay in the spare memory. */
 static const u8* page_look(u32 page) {
     s32 s;

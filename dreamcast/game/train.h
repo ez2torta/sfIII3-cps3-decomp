@@ -4,7 +4,7 @@
 #ifndef TRAIN_H
 #define TRAIN_H
 
-extern s32 train_stage;                 /* the match is in the stage of 2nd Impact */
+extern s32 train_stage;                 /* the match is in a stage of 2nd Impact: which, + 1 */
 extern s32 train_on;                    /* the mode was chosen in the menu */
 void train_begin(s32 on);
 void train_controls(u16* io);           /* the switches as read: takes the pads for its menu and gives player 2 its own */
