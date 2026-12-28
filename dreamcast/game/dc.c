@@ -32,6 +32,7 @@ extern s16 G_No0, G_No1, G_No2, G_No3;
 KOS_INIT_FLAGS(INIT_DEFAULT);
 
 static u32 scenes_sent, lag_cuts, lag_new;
+static u32 sent_last, frame_late;      /* the same of the last scene only; this frame began after its blank */
 static u32 lag_long, sent_us;           /* pictures in a row that took two blanks; from the blank to the end of the last scene sent, the longest of late */
 #ifdef PERF
 static u32 lag_sum, lag_count;
@@ -321,7 +322,7 @@ static void picture_init(void) {
     params.opb_sizes[0] = setup.smooth ? PVR_BINSIZE_0 : PVR_BINSIZE_16;
     across = setup.smooth ? 1 : 0.5f;
     /* a quad takes 76 bytes of the vertex buffer. 1280 across has no video memory left for a bigger one */
-    params.vertex_buf_size = setup.smooth ? 384 * 1024 : 432 * 1024;
+    params.vertex_buf_size = setup.smooth ? 384 * 1024 : 352 * 1024;     /* 4500 quads: the list has 3072, and the text and meter 600 */
     quads_room = params.vertex_buf_size / 80;
     pvr_init(&params);
     pvr_set_pal_format(PVR_PAL_ARGB1555);
@@ -463,6 +464,7 @@ void vb_tile_packed(u32 a, u32 n, const u8* record, u32 sub) {
     u32 bank = sub * 0x40404040u, form = record[0] & 3, there = record[1] | record[2] << 8, i, ways = 0;
     u32* q = (u32*)sq_lock((void*)(0x11000000 | ((atlas_at(a) + VQ_BOOK + n * 256) & 0x7FFFFF)));
     const u8 *p = record + 3, *c;
+    __builtin_prefetch(record + 32);
     atlas_stale[a] = 3;
     if (form) {
         u32 at = 0;
@@ -999,6 +1001,7 @@ void vb_end(void) {
     {
         s32 us = (int64_t)(timer_us_gettime64() - vblank);     /* below 0 when the grid of late frames is ahead */
         us = us < 0 ? 0 : us > 40000 ? 40000 : us;
+        sent_last = us;
         sent_us = (u32)us > sent_us ? (u32)us : sent_us - (sent_us - us) / 32;
     }
 }
@@ -1284,6 +1287,8 @@ s32 plat_time_up(void) {
 
 /* how many blanks after its switches were read a picture is shown: 1, or 2 when the GPU has not finished at the first */
 
+static u32 lag_cut_at;          /* the frame of the last picture left out */
+
 static void lag_time(u32 flips) {
     static u32 base, before, still, begun;
     s32 waiting;
@@ -1300,30 +1305,33 @@ static void lag_time(u32 flips) {
     still = 0;
     before = scenes_sent;
     waiting = scenes_sent - flips - base;
-    if (waiting >= 0 && waiting < 4) {
-        lag_long = waiting ? lag_long + 1 : 0;
-#ifdef PERF
-        lag_sum += 1 + waiting;
-        lag_count++;
-#endif
+    /* After a blank one picture may be waiting, not two, and none some frames after one was left out: if more are counted, it
+     * is the count that is wrong. Medidor 29 said 3.00 through whole fights, and left out pictures for nothing. */
+    if (waiting < 0 || (waiting > 0 && !frame_late && sent_last + gpu_us <= 15500 && hw_frame - lag_cut_at - 4 < 4)) {
+        base += waiting;
+        waiting = 0;
+    } else if (waiting > 1 && !frame_late) {
+        base += waiting - 1;
+        waiting = 1;
     }
+    lag_long = waiting ? lag_long + 1 : 0;
+#ifdef PERF
+    lag_sum += 1 + waiting;
+    lag_count++;
+#endif
 }
 
-/* Once a picture is late, those after it wait for it to be shown before the GPU begins, and all take two blanks from then on.
-   One less, and they are in time again: when there is room for it, and when it is not seen. If no such moment comes in three
-   seconds, at any other; but if it does not last, less and less often. */
+/* 1: this picture is to be left out. The one that came late was seen as a step already: right after it another is hardly
+ * noticed, and later it would be a second step. If it was not long ago, the steps are too many: then it is better to stay as it
+ * is until things are quiet, or both fighters are held by a blow. */
 static s32 lag_cut(void) {
-    static u32 cut, patience = 180;
-    if (lag_long < 20 || hw_frame - cut < 120 || sent_us + gpu_us > 15500) {
+    if (lag_long < 2 || sent_last + gpu_us > 15500) {
         return 0;
     }
-    if (!game_still()) {
-        if (lag_long < patience) {
-            return 0;
-        }
-        patience = hw_frame - cut > 1800 ? 180 : patience < 3600 ? patience * 2 : patience;
+    if (hw_frame - lag_cut_at < 120 && lag_long < 180 && !(lag_long >= 20 && sent_us + gpu_us <= 15500 && game_still())) {
+        return 0;
     }
-    cut = hw_frame;
+    lag_cut_at = hw_frame;
     lag_long = 0;
     return 1;
 }
@@ -1390,6 +1398,7 @@ void plat_vblank_wait(void) {
     }
     /* a frame that begins late has its blank behind it, one period after the last */
     vblank = late ? vblank + 16683 : timer_us_gettime64();
+    frame_late = late;
     gpu_time();
 }
 

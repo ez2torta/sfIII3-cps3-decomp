@@ -239,7 +239,10 @@ In a diagnostic build, `REG .. BAD` may count a few: the chip clears the key bit
 The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, and about 85 shown twice, which the meter does not count
 (they show when the time between pictures is compared with their frame numbers). Two causes:
 
-- With 240 lines the smaller pictures leave room for up to 82 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).
+- Of the 33 pages of effects that every match had ready, 10 have those that different fighters use (`EFFECTS_HOT` in mktiles.py);
+  the others are read ahead only if there is room, which Hugo against Q did not have. A page missed once in a fight is kept.
+- A picture that comes late is followed at once by one left out (`lag_cut`), so that it is seen as one step and not two.
+- With 240 lines the smaller pictures leave room for up to 90 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).
   Q's third super art is a group of its own, made ready only when it is chosen. The pads are asked 1.5 ms before the blank.
 - 64 of the 255 pages of graphics are in video memory, and one was brought back whole (32 KB, 5.2 ms) to use a tile of some 200 bytes
   of it: preparing took 5, 10 or 15 ms more, with few tiles. `page_look` reads the tile where it is; pages that are read again
