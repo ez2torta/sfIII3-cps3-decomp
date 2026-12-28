@@ -13,13 +13,16 @@
 #include "hw.h"
 #include "train.h"
 #include "video.h"
+#ifdef TRACE
+#include <stdio.h>
+#endif
 
 s32 train_on;
 
 /* ---- the options */
 
 enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
-       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, OPTIONS };
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, OPTIONS };
 enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
@@ -36,6 +39,7 @@ static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
 static const char* const stun_of[] = { "NORMAL", "NUNCA", 0 };
 static const char* const foe_of[] = { "CONTROL 2", "CPU", 0 };
+static const char* const pause_of[] = { "NO (START 2 SEG)", "SI", 0 };
 static const char* const rounds_of[] = { "1", "3", "5", "7", 0 };
 static const char* const after_of[] = { "PREGUNTAR", "REVANCHA", "ELEGIR PERSONAJES", 0 };
 static struct { const char* name; const char* const* names; s8 value; } option[OPTIONS] = {
@@ -64,17 +68,19 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "AL TERMINAR LA PELEA", after_of },
     { "EXTRAS DE 2ND IMPACT", no_yes, 1 },
     { "VOLVER AL MENU INICIAL" },
+    { "PAUSA EN PELEA", pause_of, 1 },
 };
 /* what each mode shows, in order */
 static const u8 rows_train[] = { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
                                  O_RECORD, O_CENTER, O_CORNER, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
-static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_SELECT, O_HOME };
+static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 #define EVENT (train_on == TRAIN_EVENT)
 #define ROWS ((s32)(EVENT ? sizeof(rows_event) : sizeof(rows_train)))
 #define ROW(n) ((EVENT ? rows_event : rows_train)[n])
 #define IS(o) (option[o].value)
 #define SECOND (IS(O_SECOND) ? EXTRA_STAGES : 0)
 #define STAGES 21               /* 0: the game's choice; then stage + 1; then those of 2nd Impact */
+#define AT_RANDOM (-1)          /* the event only: one of them, drawn at each player select */
 
 /* ---- the stages of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
 
@@ -765,7 +771,9 @@ static void menu_frame(u32 down) {
         return;
     }
     if (o == O_STAGE) {
-        IS(o) = (IS(o) + STAGES + SECOND + 1 + step) % (STAGES + SECOND + 1);
+        s32 low = EVENT ? AT_RANDOM : 0;
+        n = STAGES + SECOND + 1 - low;
+        IS(o) = (IS(o) - low + n + step) % n + low;
     } else if (o == O_MUSIC) {
         IS(o) = (IS(o) + TUNES + SECOND + 1 + step) % (TUNES + SECOND + 1);
     } else if (option[o].names) {
@@ -877,8 +885,30 @@ s32 train_paused(void) {
     return menu_open;
 }
 
+/* the stage to set up, as in the option. At random: the same until the select is left, and not the one before */
+static s32 drawn, before;
+static s32 stage_choice(void) {
+    s32 n = STAGES + SECOND, not_it;
+    u32 lot;
+    if (IS(O_STAGE) != AT_RANDOM) {
+        drawn = 0;
+        return IS(O_STAGE);
+    }
+    if (drawn == 0 || drawn > n) {
+        lot = ticks * 2654435761u >> 16;
+        not_it = before >= 1 && before <= n;
+        drawn = lot % (n - not_it) + 1;
+        drawn += not_it && drawn >= before;
+        before = drawn;
+#ifdef TRACE
+        fprintf(stderr, "DRAWN %d of %d\n", drawn, n);
+#endif
+    }
+    return drawn;
+}
+
 void train_controls(u16* io) {
-    static u32 was, wait, repeat, since, phase_was;
+    static u32 was, wait, repeat, since, phase_was, held;
     u32 raw[2], p[2] = { 0, 0 }, any, down, phase = G_No0 << 8 | G_No1;
     if (!train_on) {
         return;
@@ -897,6 +927,10 @@ void train_controls(u16* io) {
         down |= any & 15;
     }
     was = any;
+    held = any & PAD_START ? held + 1 : 0;
+    if (G_No0 != G0_GAME || G_No1 != G1_SELECT) {
+        drawn = 0;
+    }
     if (!any) {
         wait = 0;
     }
@@ -924,7 +958,8 @@ void train_controls(u16* io) {
             p[1] = dummy_hands(raw[1]);
         }
     } else if (fighting()) {
-        if (down & PAD_START && !wait) {
+        /* the pause of the event can be locked: then only Start held down opens the menu */
+        if (EVENT && !IS(O_PAUSE) ? held == 120 : down & PAD_START && !wait) {
             menu_open = 1;
             if (recording) {
                 recording = 0;
@@ -984,13 +1019,14 @@ void train_controls(u16* io) {
         p[1] |= wait && EVENT ? 0 : raw[1] & ~PAD_START;
         Select_Timer = 48;
         Unit_Of_Timer = 50;
-        if (IS(O_STAGE)) {
-            bg_w.stage = Battle_Country = IS(O_STAGE) - 1;
+        s32 choice = stage_choice();
+        if (choice) {
+            bg_w.stage = Battle_Country = choice - 1;
         }
         train_stage = 0;
 #if EXTRA_STAGES
-        if (IS(O_STAGE) > STAGES) {
-            train_stage = IS(O_STAGE) - STAGES;
+        if (choice > STAGES) {
+            train_stage = choice - STAGES;
             bg_w.stage = Battle_Country = extras[train_stage - 1].host;
         }
 #endif
@@ -1251,8 +1287,8 @@ static void menu_draw(void) {
         text("A: OTRO CUADRO   ARRIBA/ABAJO: MENU", 86, 211, WHITE);
         return;
     }
-    fill(38, 8, 346, EVENT ? 140 : 216, 0xE0B040);
-    fill(39, 9, 345, EVENT ? 139 : 215, 0x101828);
+    fill(38, 8, 346, EVENT ? 150 : 216, 0xE0B040);
+    fill(39, 9, 345, EVENT ? 149 : 215, 0x101828);
     text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, 12, YELLOW);
     for (n = 0; n < ROWS; n++, y += pitch) {
         s32 i = ROW(n);
@@ -1267,7 +1303,9 @@ static void menu_draw(void) {
                 text(extras[IS(i) - STAGES - 1].name, 200, y, rgb);
             } else
 #endif
-            if (IS(i)) {
+            if (IS(i) == AT_RANDOM) {
+                text("AL AZAR", 200, y, rgb);
+            } else if (IS(i)) {
                 text(whose[IS(i) - 1], 200, y, rgb);
             } else {
                 text("EL DEL JUEGO", 200, y, rgb);
@@ -1283,7 +1321,7 @@ static void menu_draw(void) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
     }
-    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 129 : 205, GREY);
+    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 139 : 205, GREY);
 }
 
 void train_draw(u32 zoom_x, u32 zoom_y) {

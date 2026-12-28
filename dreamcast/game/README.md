@@ -98,6 +98,8 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   over the player select and in a fight. After the winner scene (`event_over`, called by Game03 and Game04) it asks, fights again, or
   goes to the player select. In the fights the arcade's own event mode is on, so nobody is asked to continue. "EXTRAS DE 2ND IMPACT"
   takes those stages and tunes out of the lists. On the bench: `EVENT=1 TRAIN="20:1 22:1"`, options as numbered in `train.c`.
+- "PAUSA EN PELEA" NO: a press of Start does nothing in a fight, the menu opens when it is held for 2 seconds. "ESCENARIO" AL AZAR
+  (event only) draws one at each player select, never the one before; rematches keep it.
 - "VOLVER AL MENU INICIAL" starts the console again. On a TV in 240p the first menu uses the training mode's letters.
 - **Stages of 2nd Impact** ("ESCENARIO AL ELEGIR", left of the first): San Francisco, Hong Kong, London and the red palace, only if
   `rom/sfiii2.zip` was there when `gfx.bin` was made. The list is `SECOND_IMPACT` in `mktiles.py`, which adds after the ROM's pages

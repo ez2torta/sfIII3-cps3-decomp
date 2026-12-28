@@ -909,15 +909,16 @@ static void loading_draw(void) {
 
 #ifdef DIAG
 static void diag_draw(void) {
-    static u16 pic[64 * 256] __attribute__((aligned(32)));
     static pvr_ptr_t mem;
+    u16* pic;                   /* written in video memory: main memory is short of room */
     pvr_sprite_cxt_t cx;
     pvr_sprite_hdr_t hdr, *out;
     char s[4][40];
     s32 i;
-    if (!mem && !(mem = pvr_mem_malloc(2 * sizeof(pic)))) {
+    if (!mem && !(mem = pvr_mem_malloc(64 * 256 * 2))) {
         plat_fatal("video memory for DIAG");
     }
+    pic = (u16*)mem;
     if (hw_frame % 30 == 0) {
         for (i = 0; i < 64 * 256; i++) pic[i] = diag.first ? 0x9000 : 0x0200;
         snprintf(s[0], 32, "DISC %u BAD %u/%u", diag.disc, diag.disc_bad, diag.disc_twice);
@@ -925,7 +926,6 @@ static void diag_draw(void) {
         snprintf(s[2], 32, "TEX %u NEW %u BAD %u PAL %u SP %u", diag.tile, diag.packed, diag.tile_bad, diag.pal_bad, diag.spare_bad);
         snprintf(s[3], 32, "F%u 1ST %u LATE %u AGAIN %u LOST %u", hw_frame, diag.first, sound_stats.late, sound_stats.again, sound_stats.lost + video_stats.lost);
         for (i = 0; i < 4; i++) minifont_draw_str(pic + i * 16 * 256, 256, s[i]);
-        pvr_txr_load(pic, mem, 64 * 256 * 2);
     }
     last_state = ~0u;
     pvr_sprite_cxt_txr(&cx, PVR_LIST_PT_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, 256, 128, mem, PVR_FILTER_NONE);
