@@ -19,7 +19,7 @@
 #include "video.h"
 
 enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
-       SCENES = SCENE_ENDING + 21, SCENE_Q_ART, SCENE_GILL, SCENE_EXTRA };
+       SCENES = SCENE_ENDING + 21, SCENE_Q_ART, SCENE_GILL, SCENE_EXTRA, SCENE_TUNE = 0x60 };
 typedef struct {
     const u16* pages;
     const u16* codes;
@@ -29,13 +29,15 @@ typedef struct {
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
 static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact, with their music */
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
-#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) >= SCENE_EXTRA ? &extra[(what) - SCENE_EXTRA] : &scenes[what])
+static u16 tune_pages[3], tune_codes[3];                     /* the music chosen in train.c, + which one it is */
+static const SCENE tune = { tune_pages, tune_codes };
+#define SCENE_OF(what) ((what) >= SCENE_TUNE ? &tune : (what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) >= SCENE_EXTRA ? &extra[(what) - SCENE_EXTRA] : &scenes[what])
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
 /* those that have graphics made ready: the stages, and as if they were six more, the title, the menus, Q's third super art, the bonus stages and what is only Gill's */
 #define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART \
-    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL || ((what) >= SCENE_EXTRA && (what) < FIGHTER))
+    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL || ((what) >= SCENE_EXTRA && (what) < SCENE_TUNE))
 #define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) >= SCENE_EXTRA ? 27 + (what) - SCENE_EXTRA : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
@@ -68,6 +70,13 @@ static void add_stage(s32 stage) {
         add(SCENE_EXTRA + train_stage - 1);
     } else if (stage >= 0 && stage <= 20) {
         add(SCENE_STAGE + stage);
+    }
+    if (G_No0 == G0_GAME) {
+        s32 n = train_music(tune_codes, tune_pages);
+        tune_pages[1] = 1;
+        if (n) {
+            add(SCENE_TUNE + n);
+        }
     }
 }
 
@@ -223,6 +232,12 @@ static void plan_video(void) {
     }
 }
 
+/* the sounds of a scene; a stage has none if another music was chosen */
+static const u16* codes_of(u32 what) {
+    static const u16 none[1];
+    return tune_codes[0] && ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || (what >= SCENE_EXTRA && what < SCENE_TUNE)) ? none : SCENE_OF(what)->codes;
+}
+
 /* the fighters and the music of the match that is coming, if there is one */
 static void plan_sound(void) {
     u8 groups[PLAN];
@@ -233,7 +248,7 @@ static void plan_sound(void) {
         if (what >= FIGHTER) {
             groups[n++] = what - FIGHTER;
         } else if ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || what >= SCENE_EXTRA) {
-            const u16* music = SCENE_OF(what)->codes;
+            const u16* music = codes_of(what);
             for (k = 0; music[k] && c < 15; k++) {
                 codes[c++] = music[k];
             }
@@ -282,7 +297,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(SCENE_OF(n)->codes, &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(codes_of(n), &job)) {
             return 1;
         }
     }

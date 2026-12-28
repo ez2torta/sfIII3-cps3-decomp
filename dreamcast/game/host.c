@@ -574,10 +574,11 @@ int main(int argc, char** argv) {
         tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;
         tour_arts = getenv("ARTS") ? atoi(getenv("ARTS")) : 0;
     }
-    if (getenv("TRAIN")) {              /* the training mode; "5:3 6:1" sets options, as numbered in train.c */
+    if (getenv("TRAIN")) {              /* with EVENT, the special event */
+                    /* the training mode; "5:3 6:1" sets options, as numbered in train.c */
         const char* s = getenv("TRAIN");
         int o, v, used;
-        train_begin(1);
+        train_begin(getenv("EVENT") ? TRAIN_EVENT : 1);
         while (sscanf(s, "%d:%d%n", &o, &v, &used) == 2) {
             train_option(o, v);
             s += used;
@@ -609,4 +610,9 @@ int main(int argc, char** argv) {
     hw_init();
     reset_entry();
     return 0;
+}
+
+void plat_home(void) {
+    fprintf(stderr, "HOME %u\n", hw_frame);
+    exit(0);
 }

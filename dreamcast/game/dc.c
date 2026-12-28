@@ -268,6 +268,13 @@ void video_mode(s32 arcade_hz) {
     printf("BOOT video %d lines, cable %d, arcade rate %d\n", (int)lines_out, vid_check_cable(), (int)arcade_hz);
 }
 
+void plat_home(void) {
+    sound_hush();
+    load_wait();
+    pvr_wait_ready();
+    arch_reboot();
+}
+
 /* the menu, and what it chose; the builds for tests go straight to the game */
 static void settings(void) {
 #if defined(SCRIPT) || defined(FORCE) || defined(VIDEO)
@@ -293,7 +300,7 @@ static void settings(void) {
 #ifdef TRAIN
     menu_train = TRAIN;
 #endif
-    train_begin(menu_train && !menu_tour);
+    train_begin(menu_tour ? 0 : menu_train);
     strips_off = setup.whole_tiles;
     if (setup.old_packing) {
         packed_budget = 0;

@@ -20,6 +20,7 @@ typedef int s32;
 typedef unsigned int u32;
 #include "hw.h"
 #include "menu.h"
+#include "train.h"
 
 SETUP setup;
 s32 menu_tour;
@@ -47,7 +48,7 @@ static const char* const rounds[] = { "como el arcade", "1 round", "3 rounds", "
 static const char* const bonus[] = { "como el arcade", "no", "si" };
 static const char* const event[] = { "como el arcade", "no", "si" };
 
-static const char* const modes[] = { "arcade", "ENTRENAMIENTO" };     /* nor this */
+static const char* const modes[] = { "arcade", "ENTRENAMIENTO", "EVENTO ESPECIAL" };     /* nor this */
 static u8 tour;                 /* not kept on the card: it is for once */
 static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)" };
 
@@ -63,7 +64,7 @@ typedef struct {
 #define OPTION(name, i, names) { GAME, sizeof(names) / sizeof(*names), name, &setup.game[i], names }
 static const ITEM items[] = {
     { START, 0, "EMPEZAR (o Start)" },
-    { BYTE, 2, "Modo", &menu_train, modes },
+    { BYTE, 3, "Modo", &menu_train, modes },
     { TITLE, 0, "-- Imagen --" },
     { BYTE, 2, "Frecuencia", &setup.arcade_hz, hz },
     { BYTE, 2, "Senal TV (sin VGA)", &setup.interlace, tv },
@@ -89,7 +90,7 @@ static const ITEM items[] = {
     OPTION("Rounds contra CPU", HW_ROUNDS_1P, rounds),
     OPTION("Rounds versus", HW_ROUNDS_2P, rounds),
     OPTION("Bonus stages", HW_BONUS, bonus),
-    OPTION("Modo evento", HW_EVENT, event),
+    OPTION("Modo evento (arcade)", HW_EVENT, event),
     { TITLE, 0, "-- Controles --" },
     { BYTE, 2, "Palanca analogica", &setup.stick, no_yes },
     MAP(1, "X", 0), MAP(1, "Y", 1), MAP(1, "L / Z", 2), MAP(1, "A", 3), MAP(1, "B", 4), MAP(1, "R / C", 5),
@@ -192,6 +193,7 @@ static s32 save(void) {
 /* ---- the screen */
 
 #define COLUMNS 48
+#define ROWS 18
 
 static u32 pad(void) {
     u32 held = 0, n;
@@ -226,8 +228,23 @@ static u32 pressed(void) {
 static void line(s32 row, const char* text, u32 color) {
     char s[COLUMNS + 1];
     snprintf(s, sizeof(s), "%-48s", text);
+    if (vid_mode->height <= 240) {      /* half the lines: the training mode's letters, or the BIOS's would be twice as tall */
+        u32 i, x, y;
+        u8 dots[64];
+        for (i = 0; i < COLUMNS; i++) {
+            u16* to = vram_s + (12 + row * 12) * 640 + 32 + i * 12;
+            u32 c = s[i];
+            train_glyph(c >= 'a' && c <= 'z' ? c - 32 : c, dots);
+            for (y = 0; y < 12; y++, to += 640) {
+                for (x = 0; x < 12; x++) {
+                    to[x] = y < 8 && dots[y * 8 + x / 2] == 1 ? color : 0;
+                }
+            }
+        }
+        return;
+    }
     bfont_set_foreground_color(color);
-    bfont_draw_str(vram_s + (row * 24 + (vid_mode->height > 240 ? 24 : 0)) * 640 + 32, 640, 1, s);
+    bfont_draw_str(vram_s + (row * 24 + 24) * 640 + 32, 640, 1, s);
 }
 
 static void value_text(const ITEM* t, char* s) {
@@ -240,7 +257,7 @@ static void value_text(const ITEM* t, char* s) {
 }
 
 static void draw(s32 cursor, const char* note) {
-    s32 rows = (vid_mode->height > 240 ? 18 : 10) - 2, i;
+    s32 rows = ROWS - 2, i;
     static s32 top;
     if (cursor < top + 1) top = cursor > 0 ? cursor - 1 : 0;
     if (cursor >= top + rows) top = cursor - rows + 1;
@@ -324,7 +341,7 @@ void menu_run(void) {
             s32 to = *v + step;
             *v = to > t->count ? t->count : to < -t->count ? -t->count : to;
         } else if (p & CONT_A && t->type == SAVE) {
-            line(vid_mode->height > 240 ? 17 : 9, "  Guardando...", 0x07E0);
+            line(ROWS - 1, "  Guardando...", 0x07E0);
             i = save();
             note = i == 0 ? "  No se pudo guardar: hay memory card?" : "  Guardado";
         } else if (p & CONT_A && t->type == RESET) {

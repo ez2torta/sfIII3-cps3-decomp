@@ -19,7 +19,8 @@ s32 train_on;
 /* ---- the options */
 
 enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
-       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, OPTIONS };
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, OPTIONS };
+enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
 enum { P_NO, P_ALL, P_CHANCE, P_RED };
@@ -34,6 +35,9 @@ static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
 static const char* const stun_of[] = { "NORMAL", "NUNCA", 0 };
+static const char* const foe_of[] = { "CONTROL 2", "CPU", 0 };
+static const char* const rounds_of[] = { "1", "3", "5", "7", 0 };
+static const char* const after_of[] = { "PREGUNTAR", "REVANCHA", "ELEGIR PERSONAJES", 0 };
 static struct { const char* name; const char* const* names; s8 value; } option[OPTIONS] = {
     { "SEGUIR" },
     { "CAJAS DE GOLPE", boxes_of, 1 },
@@ -54,8 +58,22 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "IR A LA ESQUINA" },
     { "AVANZAR UN CUADRO" },
     { "ELEGIR PERSONAJES" },
+    { "MUSICA AL ELEGIR" },
+    { "RIVAL", foe_of },
+    { "ROUNDS AL ELEGIR", rounds_of, 1 },
+    { "AL TERMINAR LA PELEA", after_of },
+    { "EXTRAS DE 2ND IMPACT", no_yes, 1 },
+    { "VOLVER AL MENU INICIAL" },
 };
+/* what each mode shows, in order */
+static const u8 rows_train[] = { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
+                                 O_RECORD, O_CENTER, O_CORNER, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
+static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_SELECT, O_HOME };
+#define EVENT (train_on == TRAIN_EVENT)
+#define ROWS ((s32)(EVENT ? sizeof(rows_event) : sizeof(rows_train)))
+#define ROW(n) ((EVENT ? rows_event : rows_train)[n])
 #define IS(o) (option[o].value)
+#define SECOND (IS(O_SECOND) ? EXTRA_STAGES : 0)
 #define STAGES 21               /* 0: the game's choice; then stage + 1; then those of 2nd Impact */
 
 /* ---- the stages of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
@@ -93,17 +111,48 @@ void* extra_banks(const void* game) {
     return banks;
 }
 
+/* The music of the fights: each has one tune for the odd rounds and another, the next code, for the even ones. Those of the bonus
+ * stages have one. After these, those of 2nd Impact */
+static const struct { const char* name; u8 code, count; } tunes[] = {
+    { "ALEX Y KEN", 10, 2 }, { "RYU", 18, 2 }, { "YUN Y YANG", 32, 2 }, { "DUDLEY", 30, 2 }, { "NECRO Y TWELVE", 12, 2 }, { "HUGO", 14, 2 },
+    { "IBUKI", 20, 2 }, { "ELENA", 26, 2 }, { "ORO Y SEAN", 28, 2 }, { "URIEN", 36, 2 }, { "AKUMA", 24, 2 }, { "CHUN-LI", 16, 2 },
+    { "MAKOTO", 22, 2 }, { "Q", 40, 2 }, { "REMY", 34, 2 }, { "GILL", 38, 2 }, { "BONUS DEL AUTO", 42, 1 }, { "BONUS DE SEAN", 43, 1 },
+};
+#define TUNES ((s32)(sizeof(tunes) / sizeof(*tunes)))
+
+/* the music chosen for the match, if any: its codes, and the page of the disc that it needs besides the samples. 0: the stage's */
+s32 train_music(u16* codes, u16* page) {
+    s32 n = train_on ? IS(O_MUSIC) : 0;
+    page[0] = codes[0] = codes[1] = codes[2] = 0;
+    if (n > TUNES) {
+        codes[0] = CODE + n - TUNES - 1;
+#if EXTRA_STAGES
+        page[0] = extras[n - TUNES - 1].page + 1;
+#endif
+    } else if (n) {
+        codes[0] = tunes[n - 1].code;
+        codes[1] = tunes[n - 1].count > 1 ? codes[0] + 1 : 0;
+    }
+    return n;
+}
+
 /* the code of a sound that the game starts, or the one to start in its place */
 u32 extra_music(u32 code) {
-#if EXTRA_STAGES
     if (train_on && code < 64) {
+        s32 even = code - BGM_Stage_Data[bg_w.stage];
+        u16 codes[3], page;
         bgm_master_vol = bgm_master_vol_init;
-        if (train_stage && (code == BGM_Stage_Data[bg_w.stage] || code == BGM_Stage_Data[bg_w.stage] + 1)) {
-            bgm_master_vol = 0;                 /* as there */
-            return CODE + train_stage - 1;
+        if (even == 0 || even == 1) {
+            if (train_music(codes, &page)) {
+                code = codes[1] ? codes[even] : codes[0];
+            } else if (train_stage) {
+                code = CODE + train_stage - 1;
+            }
+            if (code >= CODE) {
+                bgm_master_vol = 0;             /* as there */
+            }
         }
     }
-#endif
     return code;
 }
 
@@ -177,7 +226,13 @@ void BG_extra(void) {
     Bg_Family_Set();
 }
 
-static s32 menu_open, cursor, stepping;
+static void fill(s32 l, s32 t, s32 r, s32 b, u32 rgb);
+static s32 text(const char* s, s32 x, s32 y, u32 rgb);
+static s32 number(s32 n, s32 x, s32 y, u32 rgb, s32 sign);
+#define WHITE 0xFFFFFF
+#define YELLOW 0xFFE040
+#define GREY 0xB0B0B8
+static s32 menu_open, cursor, stepping, aside;  /* the menu; its row; one frame at a time; out of the way for that */
 static u32 ticks;               /* frames of the picture, also with the game stopped */
 
 /* ---- the switches */
@@ -549,6 +604,9 @@ static void dummy_restore(void) {
 
 void train_hits(s32 after) {
     s32 p;
+    if (EVENT) {
+        return;
+    }
     if (!after) {
         boxes_show();
     }
@@ -665,10 +723,11 @@ static void menu_frame(u32 down) {
         return;
     }
     if (down & 3) {
-        cursor = (cursor + (down & 1 ? OPTIONS - 1 : 1)) % OPTIONS;
+        cursor = (cursor + (down & 1 ? ROWS - 1 : 1)) % ROWS;
+        aside = 0;
         return;
     }
-    o = cursor;
+    o = ROW(cursor);
     if (down & (PAD_LP | PAD_LK)) {
         step = step ? step : 1;
         switch (o) {
@@ -689,11 +748,16 @@ static void menu_frame(u32 down) {
             menu_open = 0;
             return;
         case O_STEP:
-            stepping = 1;
+            stepping = aside = 1;
             return;
         case O_SELECT:
-            to_select();
+            if (G_No1 == G1_FIGHT) {
+                to_select();
+            }
             menu_open = 0;
+            return;
+        case O_HOME:
+            plat_home();
             return;
         }
     }
@@ -701,7 +765,9 @@ static void menu_frame(u32 down) {
         return;
     }
     if (o == O_STAGE) {
-        IS(o) = (IS(o) + STAGES + EXTRA_STAGES + 1 + step) % (STAGES + EXTRA_STAGES + 1);
+        IS(o) = (IS(o) + STAGES + SECOND + 1 + step) % (STAGES + SECOND + 1);
+    } else if (o == O_MUSIC) {
+        IS(o) = (IS(o) + TUNES + SECOND + 1 + step) % (TUNES + SECOND + 1);
     } else if (option[o].names) {
         for (n = 0; option[o].names[n]; n++) {
         }
@@ -709,7 +775,97 @@ static void menu_frame(u32 down) {
         if (o == O_DUMMY) {
             playing = -1;
         }
+        if (o == O_SECOND && !IS(o)) {      /* off: nor what was chosen */
+            IS(O_STAGE) = IS(O_STAGE) > STAGES ? 0 : IS(O_STAGE);
+            IS(O_MUSIC) = IS(O_MUSIC) > TUNES ? 0 : IS(O_MUSIC);
+        }
     }
+}
+
+/* the menu of the event also opens over the player select */
+static s32 choosing(void) {
+    return EVENT && G_No0 == G0_GAME && G_No1 == G1_SELECT && G_No2 == G2_SEL_MAIN && !Break_Into;
+}
+
+/* What comes after a match of the event. Asked, if so chosen, over the last picture of the winner scene, which goes on; without an
+ * answer the same two fight again */
+#define ASK_TIME 600
+static s32 asking, ask_row, ask_left;
+void Game01_Sub(void);
+void BGM_Stop(void);
+void sc_vram_to_ram(void);
+
+static void again(void) {
+    s32 p;
+    Game01_Sub();
+    sc_vram_to_ram();
+    BGM_Stop();
+    Cover_Timer = 24;
+    appear_type = APPEAR_ENTRY;
+    Bonus_Game_Flag = 0;
+    G_No1 = G1_FIGHT;
+    G_No2 = G2_FIGHT_INIT;
+    G_No3 = 0;
+    E_No0 = E0_FIGHT;
+    E_No1 = E_No2 = E_No3 = 0;
+    for (p = 0; p < 2; p++) {
+        plw[p].wu.operator = 1;
+        Operator_Status[p] = 1;
+        E_Number[p][0] = E_Number[p][1] = E_Number[p][2] = E_Number[p][3] = 0;
+    }
+    Play_Type = PLAY_VS_PLAYER;
+}
+
+/* the winner scene is over; 1: do not go on to the arcade's next match */
+s32 event_over(void) {
+    s32 p, to = IS(O_AFTER);
+    if (!EVENT) {
+        return 0;
+    }
+    if (to == A_ASK) {
+        if (!asking) {
+            asking = 1;
+            ask_row = 0;
+            ask_left = ASK_TIME;
+        }
+        if (asking == 1) {
+            return 1;
+        }
+        to = ask_row ? A_SELECT : A_AGAIN;
+        asking = 0;
+    }
+    if (to == A_AGAIN) {
+        again();
+        return 1;
+    }
+    G_No1 = G1_SELECT;
+    G_No2 = G2_SEL_INIT;
+    G_No3 = 0;
+    E_No0 = E0_SELECT;
+    E_No1 = E_No2 = E_No3 = 0;
+    Cover_Timer = 23;
+    for (p = 0; p < 2; p++) {
+        plw[p].wu.operator = 1;
+        Operator_Status[p] = 1;
+        Sel_PL_Complete[p] = Sel_Arts_Complete[p] = 0;
+        E_Number[p][0] = E_Number[p][1] = E_Number[p][2] = E_Number[p][3] = 0;
+    }
+    return 1;
+}
+
+static void ask_draw(void) {
+    s32 n;
+    fill(110, 84, 274, 142, 0xE0B040);
+    fill(111, 85, 273, 141, 0x101828);
+    text("OTRA PELEA?", 159, 90, YELLOW);
+    for (n = 0; n < 2; n++) {
+        if (n == ask_row) {
+            fill(116, 103 + n * 12, 268, 113 + n * 12, 0x304870);
+        }
+        text(n ? "ELEGIR PERSONAJES" : "REVANCHA", 124, 105 + n * 12, n == ask_row ? WHITE : GREY);
+    }
+    text("REVANCHA EN ", 124, 130, GREY);
+    number((ask_left + 59) / 60, 124 + 72, 130, WHITE, 0);
 }
 
 s32 train_paused(void) {
@@ -728,6 +884,9 @@ void train_controls(u16* io) {
         return;
     }
     ticks++;
+    if (EVENT) {        /* the arcade's own event mode, in the fights: nobody is asked for a coin nor to continue */
+        Game_setting.Event = G_No0 == G0_GAME && (G_No1 == G1_FIGHT || G_No1 == G1_WINNER || G_No1 == G1_LOSER);
+    }
     since = phase == phase_was ? since + 1 : 0;
     phase_was = phase;
     pads_take(io, raw);
@@ -741,8 +900,20 @@ void train_controls(u16* io) {
     if (!any) {
         wait = 0;
     }
-    if (menu_open) {
-        if (!fighting()) {
+    if (asking == 1) {
+        if (down & 3) {
+            ask_row ^= 1;
+            ask_left = ASK_TIME;
+        }
+        if (ask_left < ASK_TIME - 20 && down & (PAD_SHOTS | PAD_START)) {
+            asking = 2;
+            wait = 1;
+        } else if (--ask_left <= 0) {
+            ask_row = 0;
+            asking = 2;
+        }
+    } else if (menu_open) {
+        if (!fighting() && !choosing()) {
             menu_open = 0;
         } else {
             menu_frame(down);
@@ -762,6 +933,13 @@ void train_controls(u16* io) {
             }
         } else {
             u32 mine = wait ? 0 : raw[0] & ~PAD_START;
+            if (EVENT) {
+                plw[1].wu.operator = IS(O_FOE) == 0;
+                p[0] = mine;
+                p[1] = wait || IS(O_FOE) ? 0 : raw[1] & ~PAD_START;
+                pads_give(io, p);
+                return;
+            }
             plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording;
             keep_filled();
             if (recording) {            /* the first pad has player 2 */
@@ -786,12 +964,24 @@ void train_controls(u16* io) {
         /* the first pad chooses for player 1, then for player 2; the second can choose for itself at any time */
         static s32 whose;
         s32 now = SP_No[0][0] == 2 || SP_No[0][0] == 4 || (SP_No[0][0] < 5 && SP_No[1][0] != 2 && SP_No[1][0] != 4) ? 0 : 1;
+        now = EVENT && IS(O_FOE) == 0 ? 0 : now;             /* each with its own */
         if (now != whose) {
             whose = now;
             wait = 1;
         }
+        if (EVENT) {
+            static u32 told;
+            if (told == 0 && since == 90 || down & PAD_START && !wait) {        /* the first time by itself, so that it is known */
+                told = 1;
+                if (choosing()) {
+                    menu_open = 1;
+                    cursor = 1;
+                }
+            }
+            Battle_Round[0] = Battle_Round[1] = IS(O_ROUNDS);
+        }
         p[whose] = wait ? 0 : raw[0] & ~PAD_START;
-        p[1] |= raw[1] & ~PAD_START;
+        p[1] |= wait && EVENT ? 0 : raw[1] & ~PAD_START;
         Select_Timer = 48;
         Unit_Of_Timer = 50;
         if (IS(O_STAGE)) {
@@ -804,7 +994,8 @@ void train_controls(u16* io) {
             bg_w.stage = Battle_Country = extras[train_stage - 1].host;
         }
 #endif
-        menu_open = recording = 0;
+        recording = aside = 0;
+        menu_open &= EVENT;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
         hurt[0].best = hurt[1].best = hurt[0].combo = hurt[1].combo = 0;
@@ -836,7 +1027,11 @@ void train_begin(s32 on) {
     train_on = on;
     if (on) {
         hw_setting[HW_FREE_PLAY] = 0;
-        hw_setting[HW_ROUNDS_2P] = 0;           /* one */
+        if (!EVENT) {
+            hw_setting[HW_ROUNDS_2P] = 0;       /* one */
+        } else if (hw_setting[HW_ROUNDS_2P] >= 0) {
+            IS(O_ROUNDS) = hw_setting[HW_ROUNDS_2P];
+        }
     }
 }
 
@@ -892,10 +1087,6 @@ void train_glyph(u32 c, u8* dots) {
 }
 
 /* ---- the drawing */
-
-#define WHITE 0xFFFFFF
-#define YELLOW 0xFFE040
-#define GREY 0xB0B0B8
 
 static s32 text(const char* s, s32 x, s32 y, u32 rgb) {
     for (; *s; s++, x += 6) {
@@ -1049,18 +1240,24 @@ static void data_draw(void) {
 }
 
 static void menu_draw(void) {
-    s32 i, y = 22;
-    if (cursor == O_STEP) {             /* out of the way, to see */
+    /* the stages by whose they are, in the game's order */
+    static const char* const whose[STAGES] = {
+        "GILL", "ALEX", "RYU", "YUN", "DUDLEY", "NECRO", "HUGO", "IBUKI", "ELENA", "ORO", "YANG", "KEN", "SEAN", "URIEN", "AKUMA", "SHIN AKUMA",
+        "CHUN-LI", "MAKOTO", "Q", "TWELVE", "REMY",
+    };
+    s32 n, y = 24, pitch = EVENT ? 11 : 8;
+    if (aside) {                        /* out of the way, to see */
         fill(60, 208, 324, 222, 0x101828);
         text("A: OTRO CUADRO   ARRIBA/ABAJO: MENU", 86, 211, WHITE);
         return;
     }
-    fill(38, 8, 346, 216, 0xE0B040);
-    fill(39, 9, 345, 215, 0x101828);
-    text("ENTRENAMIENTO", 153, 12, YELLOW);
-    for (i = 0; i < OPTIONS; i++, y += 9) {
-        u32 rgb = i == cursor ? WHITE : GREY;
-        if (i == cursor) {
+    fill(38, 8, 346, EVENT ? 140 : 216, 0xE0B040);
+    fill(39, 9, 345, EVENT ? 139 : 215, 0x101828);
+    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, 12, YELLOW);
+    for (n = 0; n < ROWS; n++, y += pitch) {
+        s32 i = ROW(n);
+        u32 rgb = n == cursor ? WHITE : GREY;
+        if (n == cursor) {
             fill(42, y - 1, 342, y + 8, 0x304870);
         }
         text(option[i].name, 48, y, rgb);
@@ -1071,18 +1268,35 @@ static void menu_draw(void) {
             } else
 #endif
             if (IS(i)) {
-                number(IS(i) - 1, 200, y, rgb, 0);
+                text(whose[IS(i) - 1], 200, y, rgb);
             } else {
                 text("EL DEL JUEGO", 200, y, rgb);
             }
+        } else if (i == O_MUSIC) {
+#if EXTRA_STAGES
+            if (IS(i) > TUNES) {
+                text(extras[IS(i) - TUNES - 1].name, 200, y, rgb);
+            } else
+#endif
+            text(IS(i) ? tunes[IS(i) - 1].name : "LA DEL ESCENARIO", 200, y, rgb);
         } else if (option[i].names) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
     }
-    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, 205, GREY);
+    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 129 : 205, GREY);
 }
 
 void train_draw(u32 zoom_x, u32 zoom_y) {
+    if (EVENT) {
+        if (asking == 1) {
+            ask_draw();
+        } else if (menu_open && (fighting() || choosing())) {
+            menu_draw();
+        } else if (choosing()) {
+            text("START: ESCENARIO, MUSICA Y RIVAL", 96, 4, WHITE);
+        }
+        return;
+    }
     if (!train_on || !fighting()) {
         return;
     }

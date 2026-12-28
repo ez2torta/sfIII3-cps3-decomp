@@ -79,11 +79,13 @@ def row(name, table, n, new):
             k, begin = k + 1, i + 1
 
 
+text("src/Game_Main.c", "        if (Check_Short_Ending()) {", "        if (event_over()) {\n            break;\n        }\n        if (Check_Short_Ending()) {")
+text("src/Game_Main.c", "        if (Loser_Scene()) {\n", "        if (Loser_Scene()) {\n            if (event_over()) {\n                break;\n            }\n")
 row("data/bg_data2.c", "const u16 bg_palette_no_tbl[23]", 18, "46")
 row("data/bg_data2.c", "const u16 bg_color2_tbl[23]", 18, "47")
 row("src/bg000.c", "bg_map_tbl[23][3]", 18, "{ bg_scr_record_data, bg_scr_record_00_1, 0 }")
 row("src/tate00.c", "(*ta_move_tbl[23])()", 18, "BG_extra")
-text("include/extern.h", "extern s32 train_on;", "extern s32 train_on, train_stage;\nvoid BG_extra(void);\nvoid extra_begin(void);\nu32 extra_music(u32 code);\nconst u8* extra_sequence(u32 code);\nvoid* extra_banks(const void* banks);\nvoid extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr);\nextern XFER extra_colours[2];\nextern BG_GFX extra_gfx;\nextern s32 extra_speed[3][2];\nextern s16 extra_limit[3][6];")
+text("include/extern.h", "extern s32 train_on;", "extern s32 train_on, train_stage;\ns32 event_over(void);\nvoid BG_extra(void);\nvoid extra_begin(void);\nu32 extra_music(u32 code);\nconst u8* extra_sequence(u32 code);\nvoid* extra_banks(const void* banks);\nvoid extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr);\nextern XFER extra_colours[2];\nextern BG_GFX extra_gfx;\nextern s32 extra_speed[3][2];\nextern s16 extra_limit[3][6];")
 text("src/bg000.c", "    bg_w.bg_index = bg_index_tbl[bg_w.stage][bg_w.area];", "    bg_w.bg_index = bg_index_tbl[bg_w.stage][bg_w.area];\n    if (train_stage) {\n        bg_w.bg_index = 18;\n        extra_begin();\n    }")
 text("src/bg000.c", "n = bg_gfx_tbl[bg_w.bg_index].size << 4;", "n = (train_stage ? &extra_gfx : &bg_gfx_tbl[bg_w.bg_index])->size << 4;")
 text("src/bg000.c", "gfx = &bg_gfx_tbl[bg_w.bg_index];", "gfx = train_stage ? &extra_gfx : &bg_gfx_tbl[bg_w.bg_index];")

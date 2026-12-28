@@ -5,8 +5,11 @@
 #define TRAIN_H
 
 extern s32 train_stage;                 /* the match is in a stage of 2nd Impact: which, + 1 */
-extern s32 train_on;                    /* the mode was chosen in the menu */
-void train_begin(s32 on);
+extern s32 train_on;                    /* the mode chosen in the menu: 0 the arcade's, or one of these */
+#define TRAIN_EVENT 2                   /* fights with the stage and the music that one likes */
+s32 train_music(u16* codes, u16* page);
+void plat_home(void);                   /* dc.c: start the console again, which goes to the first menu */
+void train_begin(s32 mode);
 void train_controls(u16* io);           /* the switches as read: takes the pads for its menu and gives player 2 its own */
 void train_option(s32 n, s32 value);     /* for the tests: as numbered in train.c */
 s32 train_paused(void);                 /* its menu is open: the game stands still */
