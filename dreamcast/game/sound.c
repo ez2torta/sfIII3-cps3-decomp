@@ -20,7 +20,8 @@
 
 #define ALIGN(n) __attribute__((aligned(n)))
 #define VOICES 16
-#define SAMPLES 768
+#define SAMPLES 816             /* the arcade's 768, of which the last are empty, and there those of 2nd Impact's music */
+#define MUSIC(code) ((code) < 64 || (code) >= 4000)
 #define NONE 0xFFFF
 #define RAM_FIRST 0x1000
 
@@ -618,10 +619,10 @@ void sound_code(u32 code) {
     if (code >= 4096) {
         return;
     }
-    if (code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1) {
+    if (code >= 4000 || code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1) {
         want_match();
     }
-    if (code < 64) {            /* music: its first notes would be lost */
+    if (MUSIC(code)) {          /* music: its first notes would be lost */
         want(sound_sets.code[code], (&sound_sets.code[code])[1]);
         return;
     }

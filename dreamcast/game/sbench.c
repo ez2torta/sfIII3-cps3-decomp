@@ -27,6 +27,16 @@ static s32 rom_s8(u32 p) {
         rom = malloc(0x800000);
         soft_rom_read(0, rom, 0x800000);
     }
+    if (p >= 0x4000000) {                           /* the music of 2nd Impact, after the ROM */
+        static u8 page[8][0x8000];
+        static u32 have[8];
+        u32 n = p / 0x8000, k = n % 8;
+        if (have[k] != n) {
+            soft_rom_read(n * 0x8000, page[k], 0x8000);
+            have[k] = n;
+        }
+        return (s8)page[k][p % 0x8000 ^ 1];
+    }
     return p < 0x800000 ? (s8)rom[p ^ 1] : 0;       /* the video chip's order, and this is the sound's */
 }
 

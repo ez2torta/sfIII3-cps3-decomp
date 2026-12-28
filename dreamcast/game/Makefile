@@ -123,12 +123,14 @@ $(CGALL): $(OUT)/cgchar-le.bin $(OBJ)/plat/chars.bin
 $(OUT)/cg-%.bin $(OUT)/cgchar-%.bin &: ../tools/mkcg.py
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)/cg-$*.bin $(OUT)/cgchar-$*.bin $*
 
-$(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py
-	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $*
+$(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py ../tools/extratune.py $(OUT)/extra_sets.txt
+	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $* $(OUT)/extra_sets.txt
+
+$(OBJ)/data/snd_seq.o: $(OUT)/extra_samples.h
 
 # the graphics ROM and the fighters' tiles made ready in part; needs gcc (the decompressor)
-# with rom/sfiii2.zip there, one stage of 2nd Impact comes too, for the training mode
-$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/extra.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py ../tools/usage.txt fighters.h scenes.h $(wildcard $(REPO)/rom/sfiii2.zip)
+# with rom/sfiii2.zip there, some stages of 2nd Impact come too, for the training mode
+$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/extra.h $(OUT)/extra_samples.h $(OUT)/extra_sets.txt $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/extratune.py ../tools/cps3gfx.py ../tools/usage.txt fighters.h scenes.h $(wildcard $(REPO)/rom/sfiii2.zip)
 	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT) $(wildcard $(REPO)/rom/sfiii2.zip)
 
 .PHONY: all prep cdi

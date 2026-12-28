@@ -27,10 +27,9 @@ typedef struct {
 #include "scenes.h"
 #include "extra.h"
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
-static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact. The music is the stage's that the game believes in */
+static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact, with their music */
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
 #define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) >= SCENE_EXTRA ? &extra[(what) - SCENE_EXTRA] : &scenes[what])
-#define MUSIC_OF(what) ((what) >= SCENE_EXTRA ? scenes[SCENE_STAGE + bg_w.stage].codes : SCENE_OF(what)->codes)
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
@@ -234,7 +233,7 @@ static void plan_sound(void) {
         if (what >= FIGHTER) {
             groups[n++] = what - FIGHTER;
         } else if ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || what >= SCENE_EXTRA) {
-            const u16* music = MUSIC_OF(what);
+            const u16* music = SCENE_OF(what)->codes;
             for (k = 0; music[k] && c < 15; k++) {
                 codes[c++] = music[k];
             }
@@ -283,7 +282,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(MUSIC_OF(n), &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(SCENE_OF(n)->codes, &job)) {
             return 1;
         }
     }

@@ -67,7 +67,7 @@ typedef struct {
     s32 speed[2][2];
     s16 limit[2][6];
     XFER colours[2];
-    u16 page;                   /* of gfx.bin: the colours, at 0x4000 the map and at 0x6000 its attributes */
+    u16 page;                   /* of gfx.bin: the colours, at 0x4000 the map and at 0x6000 its attributes; in the next, the music */
 } EXTRA;
 #define EXTRA_DATA
 #include "extra.h"
@@ -77,6 +77,50 @@ BG_GFX extra_gfx;
 XFER extra_colours[2];
 s32 extra_speed[3][2];
 s16 extra_limit[3][6];
+
+/* ---- and their music, for the third game's own driver, as extratune.py leaves it in the second page of each stage */
+#define FIRST_BANK 9            /* the game has nothing from there on */
+#define CODE 4000
+static const void* banks[16];
+extern const s16 BGM_Stage_Data[23];
+void bgm_stop(void);
+#if EXTRA_STAGES
+static u8 tune[0x4000] __attribute__((aligned(4)));
+#endif
+
+void* extra_banks(const void* game) {
+    memcpy(banks, game, sizeof(banks));
+    return banks;
+}
+
+/* the code of a sound that the game starts, or the one to start in its place */
+u32 extra_music(u32 code) {
+#if EXTRA_STAGES
+    if (train_on && code < 64) {
+        bgm_master_vol = bgm_master_vol_init;
+        if (train_stage && (code == BGM_Stage_Data[bg_w.stage] || code == BGM_Stage_Data[bg_w.stage] + 1)) {
+            bgm_master_vol = 0;                 /* as there */
+            return CODE + train_stage - 1;
+        }
+    }
+#endif
+    return code;
+}
+
+const u8* extra_sequence(u32 code) {
+#if EXTRA_STAGES
+    const u16* at = (const u16*)tune;
+    u32 i;
+    bgm_stop();                 /* it may be the one that sounds */
+    memcpy(tune, video_page(extras[code - CODE].page + 1), sizeof(tune));
+    for (i = 0; i < 4; i++) {
+        banks[FIRST_BANK + i] = tune + at[i];
+    }
+    return tune + at[4];
+#else
+    return 0;
+#endif
+}
 
 /* bg_initialize is about to use them */
 void extra_begin(void) {

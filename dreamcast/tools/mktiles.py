@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mktiles.py <sfiii3.zip> <dir> [sfiii2.zip] : gfx.bin, packed.h, extra.h and gfxsums.bin
+"""mktiles.py <sfiii3.zip> <dir> [sfiii2.zip] : gfx.bin, packed.h, extra.h, extra_samples.h, extra_sets.txt and gfxsums.bin
 
 gfx.bin is the graphics SIMMs as the video chip addresses them (2048 pages of 32 KB), and after them the fighters' tiles
 made ready in part, so that the console has little to do with them:
@@ -22,6 +22,7 @@ A transfer of more than 16 tiles has a block for each 16, and the nth is in the 
 After the fighters come the effects of every match, as one more, and then the stages, one each. The blocks of each are together, those of the graphics that are used most first (../game/fighters.h says which).
 """
 import array, bisect, re, struct, sys, zipfile
+import extratune
 from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
@@ -44,12 +45,17 @@ SECOND_IMPACT = ((12, "SAN FRANCISCO", "PL_KEN"), (3, "HONG KONG", "PL_YUN"), (4
 def second_impact(path, page):
     """Each stage as more pages after the ROM. The first has its colours (by day, and at 0x2000 in the shade), at 0x4000 the map
     (16 cells of 16x16 tiles, the first layer's 8 and the second's, each tile its code and 5 bits for which attribute) and at 0x6000
-    the attributes; then comes its transfer, with the dictionary in front. Returns the bytes, and for each stage the first page, how
-    many, the size of the transfer and its lines of extra.h"""
-    stages, data, page_of = [], b"", page
+    the attributes; the second, its music (extratune.py); then comes its transfer, with the dictionary in front. After all of them
+    come the samples of the music. Returns the bytes, and for each stage the first page, how
+    many, the size of the transfer and its lines of extra.h; and for the music, the rows of the samples and those of each stage"""
+    stages, data, first_page, sets = [], b"", page, []
     with zipfile.ZipFile(path) as z:
         chips = [z.read(f"sfiii2-simm1.{i}") for i in range(4)]
         read = lambda form, at: struct.unpack(form, bytes(chips[a & 3][a >> 2] for a in range(at, at + struct.calcsize(form))))
+        image = bytearray(4 * len(chips[0]))
+        for i in range(4):
+            image[i::4] = chips[i]
+        tunes = extratune.Tunes(bytes(image))
         pairs = {}
 
         def graphics(at, n):
@@ -83,20 +89,31 @@ def second_impact(path, page):
             packed = [c >> 1 | attrs.index(a) << 11 for c, a in zip(cells[::2], cells[1::2])]
             first = b"".join(c + bytes(0x2000 - len(c)) for c in (*colours, struct.pack(">4096H", *packed), struct.pack(f">{len(attrs)}H", *attrs)))
             tiles += bytes(-len(tiles) % PAGE)
-            line = [f'    {{ "{name}", {host}, {{ {(page + 1) * (PAGE // 2) + 0x200000:#x}, {size:#x}, {(page + 1) * (PAGE // 2) + 0x200080:#x}, 1 }},',
+            line = [f'    {{ "{name}", {host}, {{ {(page + 2) * (PAGE // 2) + 0x200000:#x}, {size:#x}, {(page + 2) * (PAGE // 2) + 0x200080:#x}, 1 }},',
                     f"      {{ {{ {speeds[0]:#x}, {speeds[1]:#x} }}, {{ {speeds[2]:#x}, {speeds[3]:#x} }} }},",
                     "      { " + ", ".join("{ " + ", ".join(map(str, v)) + " }" for v in limits) + " },",
                     f"      {{ {{ {page * PAGE + 0x400000:#x}, 0x4000, {bytes_:#x} }}, {{ {page * PAGE + 0x402000:#x}, 0x14000, {bytes_:#x} }} }}, {page} }},"]
-            pages = 1 + len(tiles) // PAGE
+            block, used = tunes.stage(n)
+            sets.append(used)
+            pages = 2 + len(tiles) // PAGE
             stages.append((page, pages, size, line))
-            data += first + tiles
+            data += first + bytes(PAGE - len(first)) + block + bytes(PAGE - len(block)) + tiles
             page += pages
-    return data, stages
+        rows = []
+        for n, here in tunes.number.items():            # in the order of here
+            start, loop, end, pitch = tunes.row(n)
+            assert end - start <= 65535 and start <= loop <= end
+            move = first_page * PAGE + len(data) - (start & ~1)
+            data += graphics(start & ~1, (end + 2 & ~1) - (start & ~1))         # the sound chip reads the two bytes of each 16 bits the other way round
+            data += bytes(-len(data) % 4)
+            rows.append(f"    [{here}] = {{ {start + move:#x}, {loop + move:#x}, {end + move:#x}, {pitch} }},")
+        data += bytes(-len(data) % PAGE)
+    return data, stages, rows, sets
 
 
-extra, extras = b"", []
+extra, extras, rows, sets = b"", [], [], []
 if len(sys.argv) > 3:
-    extra, extras = second_impact(sys.argv[3], ROM_PAGES)
+    extra, extras, rows, sets = second_impact(sys.argv[3], ROM_PAGES)
     gfx.rom += extra
     ROM_PAGES += len(extra) // PAGE
     STAGES += len(extras)
@@ -278,7 +295,7 @@ transfers.append({})
 for page, pages_, size, _ in extras:
     stage_pages.append(set(range(page, page + pages_)))
     transfers.append({})
-    add_long(transfers[-1], ((page + 1) * PAGE + 0x400100) >> 1, ((page + 1) * PAGE + 0x400000) >> 1, size)
+    add_long(transfers[-1], ((page + 2) * PAGE + 0x400100) >> 1, ((page + 2) * PAGE + 0x400000) >> 1, size)
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)
@@ -374,9 +391,11 @@ for g in range(GROUPS):
 h += ["};", "#endif", ""]
 (out / "packed.h").write_text("\n".join(h))
 h = ["/* made by ../tools/mktiles.py: the stages of 2nd Impact, if its ROM was there */", f"#define EXTRA_STAGES {len(extras)}"]
-h += ["#define EXTRA_PAGES " + " ".join(f"{{ (const u16[]){{ {p}, {n}, 0 }} }}," for p, n, _, _ in extras)]
+h += ["#define EXTRA_PAGES " + " ".join(f"{{ (const u16[]){{ {p}, {n}, 0 }}, (const u16[]){{ {extratune.CODE + i}, 0 }} }}," for i, (p, n, _, _) in enumerate(extras))]
 h += ["#ifdef EXTRA_DATA", "static const EXTRA extras[] = {"] + [l for e in extras for l in e[3]] + ["};", "#endif"]
 (out / "extra.h").write_text("\n".join(h) + "\n")
+(out / "extra_samples.h").write_text("\n".join(rows) + "\n")
+(out / "extra_sets.txt").write_text("".join(" ".join(map(str, s)) + "\n" for s in sets))
 size = [sum(b for r in runs[g] for a, b in r) * PAGE / 1048576 for g in range(FIGHTERS)]
 print(f"effects of every match: {sum(b for r in runs[FIGHTERS] for a, b in r)} pages", file=sys.stderr)
 print(f"{sum(map(len, keys))} transfers, {pages} pages ({len(data) / 1048576:.0f} MB); MB per fighter {min(size):.1f} to {max(size):.1f}", file=sys.stderr)

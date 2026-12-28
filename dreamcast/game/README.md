@@ -96,8 +96,13 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - **Stages of 2nd Impact** ("ESCENARIO AL ELEGIR", left of the first): San Francisco, Hong Kong, London and the red palace, only if
   `rom/sfiii2.zip` was there when `gfx.bin` was made. The list is `SECOND_IMPACT` in `mktiles.py`, which adds after the ROM's pages
   the colours, map and graphics of each, and writes `extra.h`. They are background 18 of the game's tables, which no stage uses, with
-  the original's speeds and camera limits; the rest of the game takes them for a stage of its own, which gives the music. Nothing in
+  the original's speeds and camera limits; the rest of the game takes them for a stage of its own. Nothing in
   them moves by itself yet, so what an object covered may show (the cut table of Hong Kong). A stage may have 32 attributes in its map.
+- **Their music** is 2nd Impact's, played by the third game's own driver, which has the same tables of volume and pitch and reads the same
+  sequences. `../tools/extratune.py` makes a block of each tune (its instruments and its sequence), in the second page of the
+  stage; `train.c` copies it to memory and gives it when the game asks for the stage's music. The samples come after the stages in
+  `gfx.bin`, with numbers from 733 on. A tune needs 362 to 509 KB of sound RAM, against 265 at most here, so more pairs use the store;
+  five pairs with Urien in London and the palace are up to 42 KB over even so, and a few of their voices may start late.
 - Main RAM is nearly full: the DIAG build stops at the start when the program grows by some 25 KB. That is why the maps are on the disc.
 
 ## Sound

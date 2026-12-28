@@ -83,7 +83,7 @@ row("data/bg_data2.c", "const u16 bg_palette_no_tbl[23]", 18, "46")
 row("data/bg_data2.c", "const u16 bg_color2_tbl[23]", 18, "47")
 row("src/bg000.c", "bg_map_tbl[23][3]", 18, "{ bg_scr_record_data, bg_scr_record_00_1, 0 }")
 row("src/tate00.c", "(*ta_move_tbl[23])()", 18, "BG_extra")
-text("include/extern.h", "extern s32 train_on;", "extern s32 train_on, train_stage;\nvoid BG_extra(void);\nvoid extra_begin(void);\nvoid extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr);\nextern XFER extra_colours[2];\nextern BG_GFX extra_gfx;\nextern s32 extra_speed[3][2];\nextern s16 extra_limit[3][6];")
+text("include/extern.h", "extern s32 train_on;", "extern s32 train_on, train_stage;\nvoid BG_extra(void);\nvoid extra_begin(void);\nu32 extra_music(u32 code);\nconst u8* extra_sequence(u32 code);\nvoid* extra_banks(const void* banks);\nvoid extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr);\nextern XFER extra_colours[2];\nextern BG_GFX extra_gfx;\nextern s32 extra_speed[3][2];\nextern s16 extra_limit[3][6];")
 text("src/bg000.c", "    bg_w.bg_index = bg_index_tbl[bg_w.stage][bg_w.area];", "    bg_w.bg_index = bg_index_tbl[bg_w.stage][bg_w.area];\n    if (train_stage) {\n        bg_w.bg_index = 18;\n        extra_begin();\n    }")
 text("src/bg000.c", "n = bg_gfx_tbl[bg_w.bg_index].size << 4;", "n = (train_stage ? &extra_gfx : &bg_gfx_tbl[bg_w.bg_index])->size << 4;")
 text("src/bg000.c", "gfx = &bg_gfx_tbl[bg_w.bg_index];", "gfx = train_stage ? &extra_gfx : &bg_gfx_tbl[bg_w.bg_index];")
@@ -144,7 +144,13 @@ text("src/sys_config.c", "    Coin_Mode = *(s8*)(rec + EEP_COIN_MODE);",
 # a key that goes off and on in one tick starts the sample again, and the port sees the registers after the tick
 sub("src/sound_voice_2.c", r"&= key_clear_mask;", "&= key_clear_mask, hw_key_off |= 1u << voice_index;", 4)
 sub("src/textsound_2.c", r"\*\(u16\*\)SOUND_KEY_ON = 0;", "*(u16*)SOUND_KEY_ON = 0, hw_key_off = 0xFFFF;", 2)
-text("src/textsound_2.c", "    ofs = snd_seq_data[code + 1];", "    hw_sound_code(code);\n    ofs = snd_seq_data[code + 1];")
+# music of 2nd Impact, in its stages: train.c changes the code of the stage's music for one past the game's, and has the sequence
+text("src/textsound_2.c", "    ofs = snd_seq_data[code + 1];", "    code = extra_music(code);\n    hw_sound_code(code);\n    ofs = code >= 4000 ? 1 : snd_seq_data[code + 1];")
+text("src/textsound_2.c", "    seq = (u8*)((u32)snd_seq_data + ofs);", "    seq = code >= 4000 ? (u8*)extra_sequence(code) : (u8*)((u32)snd_seq_data + ofs);")
+text("src/textsound_2.c", "    snd_bank_tbl = bank_b;", "    snd_bank_tbl = (u8**)extra_banks((void*)bank_b);")
+text("include/romdata.h", "snd_sample_rom_tbl[768]", "snd_sample_rom_tbl[816]")
+text("data/snd_seq.c", "snd_sample_rom_tbl[768]", "snd_sample_rom_tbl[816]")
+sub("data/snd_seq.c", r"\n\};\n(?=\nconst u32 snd_seq_rom_data)", lambda m: '\n#include "../../extra_samples.h"\n};\n')
 
 def edit_function(name, func, edits):
     """Edit inside one function; each old text must be there exactly once."""
