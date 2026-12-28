@@ -14,7 +14,9 @@
 #endif
 
 #ifndef GFX_SPARE
-#define GFX_SPARE   64              /* and more of them in video memory, to copy back when needed */
+#define GFX_SPARE   82              /* and more of them in video memory, to copy back when needed */
+#define GFX_SPARE_LEAST 64          /* 480 lines drawn leave room for no more */
+extern s32 spares;
 #endif
 
 /* An atlas is a 256x256 picture of 256 tiles of 16x16, with 256 colours of its own: four palettes of 64.

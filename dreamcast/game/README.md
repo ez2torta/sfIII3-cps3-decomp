@@ -57,7 +57,7 @@ and tables of tiles. On the console, a red screen "GPU STUCK" means that one of 
 
 | Cable | Mode |
 |---|---|
-| VGA | 480p, each line of the game twice |
+| VGA | 480p, each line of the game twice: 240 are drawn and the chip doubles them, or 480 with scanlines, SIZE_FULL or the menu's option |
 | RGB, S-Video, composite | 240p, line for line; 480i when B is held while the game starts |
 
 Before the game, `menu.c` shows the settings: rate, TV signal, size, scanlines, position, sound, the arcade's game options
@@ -239,6 +239,8 @@ In a diagnostic build, `REG .. BAD` may count a few: the chip clears the key bit
 The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, and about 85 shown twice, which the meter does not count
 (they show when the time between pictures is compared with their frame numbers). Two causes:
 
+- With 240 lines the smaller pictures leave room for up to 82 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).
+  Q's third super art is a group of its own, made ready only when it is chosen. The pads are asked 1.5 ms before the blank.
 - 64 of the 255 pages of graphics are in video memory, and one was brought back whole (32 KB, 5.2 ms) to use a tile of some 200 bytes
   of it: preparing took 5, 10 or 15 ms more, with few tiles. `page_look` reads the tile where it is; pages that are read again
   and again come back in idle time (`page_promote`), and graphics as they were and directories are the last to go there. On the PC, in

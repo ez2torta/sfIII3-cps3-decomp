@@ -18,7 +18,7 @@ def find(f):
             d = (edges[i + 38] - edges[i]) / 38
             if d > 4 and all(abs(edges[i + k] - edges[i] - k * d) < d / 3 + 1 for k in range(39)) and row[edges[i] - 1] > 128:
                 top = y
-                while top and f[(top - 1) * W + int(edges[i] - d / 2)] > 128 and f[(top - 1) * W + int(edges[i] + d / 2)] < 128:
+                while top > y + 1 - H // 60 and f[(top - 1) * W + int(edges[i] - d / 2)] > 128 and f[(top - 1) * W + int(edges[i] + d / 2)] < 128:
                     top -= 1
                 return edges[i] - d, top, d
     return None

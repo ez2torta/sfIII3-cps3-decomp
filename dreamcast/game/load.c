@@ -18,18 +18,20 @@
 #include "video.h"
 
 enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
-       SCENES = SCENE_ENDING + 21 };
+       SCENES = SCENE_ENDING + 21, SCENE_Q_ART };
 typedef struct {
     const u16* pages;
     const u16* codes;
 } SCENE;
 #include "scenes.h"
+static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
+#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : &scenes[what])
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
-/* those that have graphics made ready: the stages, and as if they were two more, the title and the menus */
-#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS)
-#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) - SCENE_STAGE)
+/* those that have graphics made ready: the stages, and as if they were three more, the title, the menus and Q's third super art */
+#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART)
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -113,13 +115,25 @@ static void plan_demo(void) {
 
 static u32 over;         /* the match has been decided */
 
+/* the two of the match, and what the art of one brings */
+static void add_pair(void) {
+    s32 p;
+    add_fighter(My_char[0]);
+    add_fighter(My_char[1]);
+    for (p = 0; p < 2; p++) {
+        if (My_char[p] == 18 && Super_Arts[p] == 2) {
+            add(SCENE_Q_ART);
+            break;
+        }
+    }
+}
+
 static void plan_game(void) {
     switch (G_No1) {
     case G1_FIGHT:
         add(SCENE_FIGHT);
         add_stage(bg_w.stage);
-        add_fighter(My_char[0]);
-        add_fighter(My_char[1]);
+        add_pair();
         if (PL_Wins[0] <= Battle_Round[Play_Type & 1] && PL_Wins[1] <= Battle_Round[Play_Type & 1]) {
             break;
         }
@@ -145,8 +159,7 @@ static void plan_game(void) {
             break;
         }
         add(SCENE_FIGHT);
-        add_fighter(My_char[0]);
-        add_fighter(My_char[1]);
+        add_pair();
         add_stage(bg_w.stage);
         break;
     case G1_ENDING:
@@ -155,8 +168,7 @@ static void plan_game(void) {
         }
         break;
     case G1_BONUS:
-        add_fighter(My_char[0]);
-        add_fighter(My_char[1]);
+        add_pair();
         add(Bonus_Type == BONUS_PARRY ? SCENE_SEAN : SCENE_CAR);
         break;
     default:
@@ -173,12 +185,12 @@ static void plan_video(void) {
         if (what >= FIGHTER) {
             video_plan_fighter(what - FIGHTER);
         } else if (!IS_STAGE(what)) {
-            video_plan_pages(scenes[what].pages, WORTHS - 1);
+            video_plan_pages(SCENE_OF(what)->pages, WORTHS - 1);
         }
     }
     for (i = 0; i < PLAN && plan[i]; i++) {
         if (IS_STAGE(plan[i] - 1u)) {
-            video_plan_stage(STAGE_NUMBER(plan[i] - 1u), scenes[plan[i] - 1].pages);
+            video_plan_stage(STAGE_NUMBER(plan[i] - 1u), SCENE_OF(plan[i] - 1)->pages);
         }
     }
 }
@@ -193,8 +205,8 @@ static void plan_sound(void) {
         if (what >= FIGHTER) {
             groups[n++] = what - FIGHTER;
         } else if (what >= SCENE_STAGE && what <= SCENE_STAGE + 20) {
-            for (k = 0; scenes[what].codes[k] && c < 15; k++) {
-                codes[c++] = scenes[what].codes[k];
+            for (k = 0; SCENE_OF(what)->codes[k] && c < 15; k++) {
+                codes[c++] = SCENE_OF(what)->codes[k];
             }
         }
     }
@@ -241,7 +253,7 @@ static s32 plan_job(u32 least) {
             if (char_ahead(n, gating, &job) || cg_ahead(n, &job) || video_ahead(n, WORTHS - 1, &job) || sound_ahead(n, &job)) {
                 return 1;
             }
-        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), scenes[n].pages, &job) : video_pages_ahead(scenes[n].pages, &job)) || sound_codes_ahead(scenes[n].codes, &job)) {
+        } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(SCENE_OF(n)->codes, &job)) {
             return 1;
         }
     }

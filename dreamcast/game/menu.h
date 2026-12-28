@@ -9,6 +9,7 @@
 
 typedef struct {
     u8 arcade_hz, interlace, size, scanlines;
+    u8 all_lines;                       /* a VGA cable: draw the 480 lines, not 240 that the chip sends twice */
     u8 smooth;                          /* draw 1280 across and average, not 640 */
     u8 whole_tiles, old_packing;        /* to compare: backgrounds tile by tile, fighters unpacked as before */
     s8 move_x, move_y;                  /* of the picture: in 1/1280 of the width pairs, and in lines */

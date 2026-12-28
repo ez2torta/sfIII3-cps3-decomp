@@ -33,6 +33,7 @@ static u16 frame_page[GFX_FRAMES];
 static u32 frame_used[GFX_FRAMES];
 static u16 page_frame[GFX_PAGES];
 static u32 page_tick = 1;
+s32 spares = GFX_SPARE_LEAST;           /* as many as there is video memory for */
 static u16 spare_page[GFX_SPARE];
 static u32 spare_used[GFX_SPARE];
 static u16 spare_hits[GFX_SPARE];      /* tiles read from it since it is there */
@@ -76,7 +77,7 @@ static s32 oldest(const u16* page, const u32* used, s32 count) {
 static s32 frame_take(u32 page) {
     s32 f = oldest(frame_page, frame_used, frames), s;
     if (frame_page[f] != NONE) {
-        s = oldest(spare_page, spare_used, GFX_SPARE);
+        s = oldest(spare_page, spare_used, spares);
         spare_page[s] = frame_page[f];
         spare_used[s] = frame_used[f];
         spare_hits[s] = 0;
@@ -105,7 +106,7 @@ u8* video_lend(u32 pages) {
 
 static s32 spare_find(u32 page) {
     s32 s;
-    for (s = 0; s < GFX_SPARE; s++) {
+    for (s = 0; s < spares; s++) {
         if (spare_page[s] == page) {
             return s;
         }
@@ -180,7 +181,7 @@ static s32 page_promote(void) {
         page = NONE;            /* it has come by itself, or gone */
     }
     if (page == NONE) {
-        for (i = 0, s = -1; i < GFX_SPARE; i++) {
+        for (i = 0, s = -1; i < spares; i++) {
             if (spare_page[i] != NONE && spare_hits[i] >= 24 && (s < 0 || spare_hits[i] > spare_hits[s])) {
                 s = i;
             }
@@ -242,23 +243,29 @@ u32 stage_budget = STAGE_BUDGET;
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static u32 stages_on;                   /* a bit for each stage, for the title and for the menus */
+static u32 stages_on;                   /* a bit for each stage, for the title, for the menus and for Q's art */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
 #define PACKED_STAGE 21                 /* the group of the first stage */
 
-/* the stages go first: a look at their range is enough for the rest */
+/* the stages go first: a look at their range is enough for the rest. The title and the menus last: in a fight, nothing should
+   wait for their directory */
 void packed_changed(void) {
     u32 g, n = 0;
-    for (g = 0; g < 23; g++) {
-        if (stages_on >> g & 1) {
+    for (g = 0; g < 24; g++) {
+        if (stages_on >> g & 1 && g != 21 && g != 22) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
     }
     for (g = 0; g < 21; g++) {
         if (packed_on >> g & 1) {
             packed_groups[n++] = g;
+        }
+    }
+    for (g = 21; g < 23; g++) {
+        if (stages_on >> g & 1) {
+            packed_groups[n++] = PACKED_STAGE + g;
         }
     }
     packed_groups[n] = 0xFF;
@@ -276,7 +283,7 @@ static void packed_choose(u32 group) {
         packed_used += packed_size[20];
     }
 #endif
-    if (!(packed_on >> group & 1) && packed_used + packed_size[group] <= packed_budget) {
+    if (packed_budget && !(packed_on >> group & 1) && packed_used + packed_size[group] <= packed_budget + spares - GFX_SPARE_LEAST) {
         packed_on |= 1 << group;
         packed_used += packed_size[group];
     } else if (!(packed_on >> group & 1)) {
@@ -293,7 +300,7 @@ static const u16* pages_of(u32 group, u32 tier) {
 }
 
 /* what most matches use: shadows, gauges, names; and hit marks, dust and sparks, which mktiles.py makes ready */
-static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 2, 1421, 4, 1433, 4, 1961, 2, 0 };
+static const u16 common_pages[] = { 1376, 1, 1394, 1, 1397, 3, 1485, 1, 1421, 4, 1433, 4, 1961, 2, 0 };
 static const u16 effect_pages[] = { 1399, 1, 1430, 2, 1450, 3, 1485, 2, 1959, 2, 0 };
 
 static const u16* effects(void) {
@@ -372,7 +379,7 @@ static s32 pages_ahead(u32 first, u32 count, JOB* job) {
     }
     {
         u32 k, old = 0;
-        for (k = 0; k < GFX_SPARE; k++) {
+        for (k = 0; k < spares; k++) {
             old += spare_used[k] <= pass_tick;
         }
         if (old < i) {
@@ -432,7 +439,7 @@ static const u16* stage_pages(u32 stage, const u16* raw) {
 
 void video_plan_stage(u32 stage, const u16* raw) {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    if (!(stages_on >> stage & 1) && packed_budget && packed_used + unpacked_used + packed_size[PACKED_STAGE + stage] <= stage_budget) {
+    if (!(stages_on >> stage & 1) && packed_budget && packed_used + unpacked_used + packed_size[PACKED_STAGE + stage] <= stage_budget + spares - GFX_SPARE_LEAST) {
         stages_on |= 1 << stage;
         packed_used += packed_size[PACKED_STAGE + stage];
         packed_changed();

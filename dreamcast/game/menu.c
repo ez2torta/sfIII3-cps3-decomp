@@ -32,6 +32,7 @@ static const char* const sizes[] = { "4:3", "ancha", "pantalla completa" };
 static const char* const widths[] = { "640 rapido", "1280 suave (lento)" };
 static const char* const scans[] = { "no", "suaves", "medias", "fuertes" };
 static const char* const volumes[] = { "100%", "75%", "50%", "25%" };
+static const char* const lines_by[] = { "240 dobles (rapido)", "480 dibujadas" };
 static const char* const backgrounds[] = { "en tiras (nuevo)", "pieza por pieza" };
 static const char* const fighters[] = { "preparados (nuevo)", "comprimidos" };
 static const char* const actions[] = { "LP", "MP", "HP", "LK", "MK", "HK", "3 punios", "3 patadas", "nada" };
@@ -70,6 +71,7 @@ static const ITEM items[] = {
     { MOVE, 16, "Mover vertical", &setup.move_y },
     { TITLE, 0, "-- Pruebas de velocidad --" },
     { BYTE, 4, "Peleas solas", &tour, tours },
+    { BYTE, 2, "Lineas por HDMI/VGA", &setup.all_lines, lines_by },
     { BYTE, 2, "Fondos", &setup.whole_tiles, backgrounds },
     { BYTE, 2, "Personajes", &setup.old_packing, fighters },
     { TITLE, 0, "-- Sonido --" },
@@ -109,7 +111,7 @@ void menu_defaults(void) {
 
 /* ---- the memory card */
 
-#define MAGIC 0x34334653        /* "SF34": change it with SETUP */
+#define MAGIC 0x35334653        /* "SF35": change it with SETUP */
 typedef struct {
     u32 magic;
     SETUP setup;

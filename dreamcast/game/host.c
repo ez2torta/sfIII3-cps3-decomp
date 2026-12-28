@@ -548,6 +548,7 @@ int main(int argc, char** argv) {
         stage_budget = atoi(getenv("STAGEB"));
     }
     plat_controls_late = getenv("LATEPAD") != 0;
+    spares = getenv("SPARES") ? atoi(getenv("SPARES")) : GFX_SPARE;        /* 64: as with 480 lines */
     if (getenv("TOUR")) {                /* and FROM=n: from that match on */
         tour_begin(atoi(getenv("TOUR")));
         tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;

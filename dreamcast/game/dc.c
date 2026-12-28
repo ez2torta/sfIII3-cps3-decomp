@@ -190,6 +190,8 @@ static u32 wait_us, draw_us, draw_max, draw_sum, tiles_max;
 static u32 drawing_us = 5000;   /* the last picture, without the preparing */
 static uint64_t draw_start;
 static uint64_t vblank;         /* when the frame began */
+static uint64_t asked;          /* and when the pads were asked before it */
+static int asked_count;         /* answers until then */
 #ifdef PERF
 static uint64_t perf_from;
 #endif
@@ -204,7 +206,7 @@ static inline u32 argb(u32 c) {
  * in pairs, which hides that but takes the console twice the time to draw: 24 ms a picture in a fight, against 13. */
 enum { SIZE_4_3, SIZE_WIDE, SIZE_FULL, SIZES };
 /* VIDEO=n, for tests: bits 0-3 1: 480i on a TV, bits 4-7 size, bit 8 scanlines */
-static s32 lines_out, size_now, scanlines;
+static s32 lines_out, size_now, scanlines, doubled;
 static float pic_x, pic_y, pic_w, pic_h;
 static pvr_ptr_t scan_mem;
 
@@ -214,7 +216,26 @@ static void picture_size(void) {
     pic_w = size_now == SIZE_4_3 ? 1200 : 1280;
     pic_h = size_now == SIZE_FULL ? lines_out : lines_out / 240 * 224;
     pic_x = (1280 - pic_w) / 2 + (size_now == SIZE_4_3 ? 1 / 16.0f : 0) + setup.move_x * 2;
-    pic_y = (lines_out - pic_h) / 2 + setup.move_y;
+    pic_y = (lines_out - pic_h) / 2 + (doubled ? setup.move_y / 2 : setup.move_y);
+}
+
+/* A VGA cable gives 480p, and each line of the game is there twice. The chip that sends the picture can do that by itself:
+ * then 240 are drawn, the same picture for half of the PowerVR's work. Not for scanlines, nor to fill the screen. */
+static void video_lines(void) {
+    vid_mode_t m = vid_builtin[DM_640x480_VGA];
+    if (vid_check_cable() != CT_VGA || setup.all_lines || setup.scanlines || setup.size == SIZE_FULL) {
+        return;
+    }
+    doubled = 1;
+    lines_out = 240;
+    m.height = 240;
+    m.flags |= VID_LINEDOUBLE;
+    m.scanlines = 262;                  /* it takes them twice: 524, as in 480p */
+    m.pm = PM_RGB565;
+    vid_set_mode_ex(&m);
+    if (setup.arcade_hz) {
+        PVR_SET(PVR_SCAN_CLK, 527 << 16 | 857);
+    }
 }
 
 /* A VGA cable gives 480p. A television gives 240p, or 480i. */
@@ -260,6 +281,7 @@ static void settings(void) {
 #else
     menu_run();
 #endif
+    video_lines();
     size_now = setup.size;
     scanlines = setup.scanlines;
     sound_lower = setup.volume == 3 ? 32 : setup.volume == 2 ? 16 : setup.volume == 1 ? 7 : 0;
@@ -313,8 +335,11 @@ static void picture_init(void) {
     }
     atlas_mem = pvr_mem_malloc(ATLASES * VQ_SIZE);
     char_mem = pvr_mem_malloc(512 * 32);
-    spare_mem = pvr_mem_malloc(GFX_SPARE * GFX_PAGE);
+    spares = ((s32)pvr_mem_available() - 96 * 1024) / GFX_PAGE;     /* the rest is for what the tests show */
+    spares = spares > GFX_SPARE ? GFX_SPARE : spares < GFX_SPARE_LEAST ? GFX_SPARE_LEAST : spares;
+    spare_mem = pvr_mem_malloc(spares * GFX_PAGE);
     scan_mem = pvr_mem_malloc(128);
+    printf("BOOT %d pages in video memory\n", (int)spares);
     printf("BOOT video memory free %u, atlases at %p\n", (u32)pvr_mem_available(), atlas_mem);
     if (!atlas_mem || !char_mem || !spare_mem || !scan_mem) {
         plat_fatal("video memory");
@@ -925,7 +950,7 @@ static void perf_draw(void) {
         second = hw_frame;
     }
     for (i = 0; i < 2; i++) {
-        const float line = lines_out / 480;
+        const float line = lines_out / 480.0f;
         last_state = ~0u;
         pvr_sprite_cxt_txr(&cx, PVR_LIST_PT_POLY, PVR_TXRFMT_RGB565 | PVR_TXRFMT_NONTWIDDLED, i ? 512 : 64, i ? 16 : 8, i ? text_mem : bars_mem[turn], PVR_FILTER_NONE);
         cx.gen.culling = PVR_CULLING_NONE;
@@ -934,7 +959,11 @@ static void perf_draw(void) {
         *out = hdr;
         pvr_dr_commit(out);
         if (i) {
-            quad(0, 432 * line, 1024, 448 * line, 250000.0f, 0, 0, 1, 1);
+            if (lines_out == 240) {     /* the letters need as many lines as they have */
+                quad(0, 212, 1024, 224, 250000.0f, 0, 2 / 16.0f, 1, 14 / 16.0f);
+            } else {
+                quad(0, 432, 1024, 448, 250000.0f, 0, 0, 1, 1);
+            }
         } else {
             quad(0, 448 * line, 1280, 480 * line, 250000.0f, 0, 0, 40 / 64.0f, 0.5f);
         }
@@ -1311,12 +1340,33 @@ static void gpu_time(void) {
 
 #define TOUCH_US 11000          /* after the vertical blank, which starts the drawing of the frame before */
 
+/* KallistiOS asks the pads at the blank, and the answer takes a millisecond in which nothing else can be done: so they are
+ * asked just before too, as its handler does */
+static void pads_ask(void) {
+    maple_driver_t* d;
+    int irq = irq_disable();
+    if (!maple_state.dma_in_progress) {
+        LIST_FOREACH(d, &maple_state.driver_list, drv_list) {
+            if (d->periodic) {
+                d->periodic(d);
+            }
+        }
+        maple_queue_flush();
+    }
+    irq_restore(irq);
+}
+
 void plat_vblank_wait(void) {
     s32 touched = 0, late = (u32)pvr_get_vbl_count() != last;
     while ((u32)pvr_get_vbl_count() == last) {  /* the time left goes to the disc; a late frame does not wait again */
         if (!touched && timer_us_gettime64() - vblank > TOUCH_US) {
             touched = 1;
             textures_touch();
+        }
+        if (asked < vblank && timer_us_gettime64() - vblank > 16683 - 1500) {
+            asked = timer_us_gettime64();
+            asked_count = maple_state.dma_cntr;
+            pads_ask();
         }
         load_poll();
         if (!video_idle()) {
@@ -1346,7 +1396,9 @@ void plat_vblank_wait(void) {
 /* The pads are asked at the blank, and take under a millisecond to answer: worth the wait, for what is there is a frame old */
 int plat_controls_late = 1;
 void plat_controls(void) {
-    while (maple_state.dma_in_progress && timer_us_gettime64() - vblank < 2000) {
+    /* a frame that began late has not asked before the blank: then it waits for the answer to KallistiOS's */
+    s32 early = asked < vblank && vblank - asked < 3000;
+    while ((!early || maple_state.dma_cntr == asked_count) && maple_state.dma_in_progress && timer_us_gettime64() - vblank < 2000) {
     }
     if (tour_mode) {
         tour_frame((u16*)hw_io_reg);

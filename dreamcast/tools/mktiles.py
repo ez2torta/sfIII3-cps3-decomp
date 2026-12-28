@@ -26,13 +26,13 @@ from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
 
-PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 23
-GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title and the menus
+PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 24
+GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title, the menus and Q's third super art
 # pages of the ROM with the effects of every match: hit marks, dust, the sparks and beams of the super arts
 # and the words and letters of the K.O. and of the end of a round
 COMMON = {1390, 1395, 1399, 1430, 1431, 1450, 1451, 1452, *range(1412, 1420), *range(1485, 1497)}
-# and of one fighter, among the patterns of the effects: the lightning of Makoto's
-OWN = {16: set(range(876, 883))}
+# and of one fighter, among the patterns of the effects: Makoto's lightning
+OWN = {16: set(range(876, 886))}
 KO = 0x209F880, 0x209F800, 0x14FF   # the rays behind the K.O. (akebono_initialize): source, dictionary, size
 gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
 order = twiddle_order(4)            # as twiddle[] in dc.c
@@ -167,6 +167,8 @@ for name in "TITLE", "MENUS":
     for dictionary, count in SCREENS:
         if dictionary // PAGE in stage_pages[-1]:
             add_long(transfers[-1], (dictionary + 0x400100) >> 1, (dictionary + 0x400000) >> 1, count * 16 - 1)
+stage_pages.append(set(range(490, 511)))       # Q with the third super art, among the patterns of the effects
+transfers.append({})
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)
