@@ -26,8 +26,8 @@ from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
 
-PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 24
-GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title, the menus and Q's third super art
+PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 26
+GROUPS = FIGHTERS + 1 + STAGES      # and one for what every match uses, and one for each stage, the title, the menus, Q's third super art and the two bonus stages
 # pages of the ROM with the effects of every match: hit marks, dust, the sparks and beams of the super arts
 # and the words and letters of the K.O. and of the end of a round
 COMMON = {1390, 1395, 1399, 1430, 1431, 1450, 1451, 1452, *range(1412, 1420), *range(1485, 1497)}
@@ -187,16 +187,26 @@ for n, runs_text in re.findall(r"\[SCENE_STAGE \+ (\d+)\] = \{ \(const u16\[\]\)
 # the title and the menus: the long transfers in their pages (where the dictionary is, tiles; the tiles are 256 bytes on)
 SCREENS = [(0x3658000, 5707), (0x3df0000, 1322), (0x3e40000, 1974), (0x3da8000, 1289), (0x37c0000, 1317), (0x3e22000, 852),
            (0x3d90000, 753), (0x3d60000, 539), (0x3d04000, 2974), (0x1ff8000, 541)]
-for name in "TITLE", "MENUS":
+# and those of the bonus stages
+BONUS = [(0x3fa011a, 4015), (0x2cc8800, 3798), (0x3af8000, 1021), (0x3b2f000, 1082), (0x2bcc000, 479), (0x3b17000, 816), (0x2c6a000, 2790)]
+
+
+def add_screen(name, long):
     runs_text = re.search(rf"\[SCENE_{name}\] = \{{ \(const u16\[\]\)\{{([^}}]*)\}}", (REPO / "dreamcast" / "game" / "scenes.h").read_text())[1]
     v = [int(p) for p in runs_text.split(",") if p.strip()]
     stage_pages.append({p for a, b in zip(v[0:-1:2], v[1:-1:2]) for p in range(a, a + b)})
     transfers.append({})
-    for dictionary, count in SCREENS:
+    for dictionary, count in long:
         if dictionary // PAGE in stage_pages[-1]:
             add_long(transfers[-1], (dictionary + 0x400100) >> 1, (dictionary + 0x400000) >> 1, count * 16 - 1)
+
+
+add_screen("TITLE", SCREENS)
+add_screen("MENUS", SCREENS)
 stage_pages.append(set(range(490, 511)))       # Q with the third super art, among the patterns of the effects
 transfers.append({})
+add_screen("CAR", BONUS)
+add_screen("SEAN", BONUS)
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)

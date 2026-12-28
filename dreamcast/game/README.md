@@ -240,7 +240,11 @@ The recording of disc 24 has 134 pictures lost by the game in 190 s of fights, a
 (they show when the time between pictures is compared with their frame numbers). Two causes:
 
 - Of the 33 pages of effects that every match had ready, 8 are of everybody; the others are packed with the fighters that use them,
-  and what no match used of the five largest fighters comes last (`tools/usage.txt`, from some 200 matches of tour.c). A page missed once in a fight is kept.
+  and what no match used of the five largest fighters comes last (`tools/usage.txt`, from some 200 matches of tour.c).
+- The two bonus stages have their graphics made ready as the stages do: the car took 50,000 to 80,000 tiles by the slow way.
+- In a fight nothing waits for the graphics of what comes after it (`video_fight`).
+- The tables of the fighters: one left in the middle of their room by an earlier match gave no place for a large one, and the
+  other of the two was thrown out while the game used it. Now that is settled before the scene begins (`char_place`). A page missed once in a fight is kept.
 - With 240 lines the smaller pictures leave room for up to 90 pages in video memory (`spares`), and 64 with 480 (`SPARES=64` in the bench).
   Q's third super art is a group of its own, made ready only when it is chosen. The pads are asked 1.5 ms before the blank.
 - 64 of the 255 pages of graphics are in video memory, and one was brought back whole (32 KB, 5.2 ms) to use a tile of some 200 bytes

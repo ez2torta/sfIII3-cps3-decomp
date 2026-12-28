@@ -249,11 +249,11 @@ u32 stage_budget = STAGE_BUDGET;
 #define FOUND 1024
 static struct { u32 key, pos; } found[FOUND];
 
-u32 video_fight;                        /* load.c: two are fighting */
+u32 video_fight;                        /* load.c: two are fighting: a bit for the group of each, and the highest */
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static u32 stages_on;                   /* a bit for each stage, for the title, for the menus and for Q's art */
+static u32 stages_on;                   /* a bit for each stage, for the title, for the menus, for Q's art and for the two bonus stages */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
@@ -268,7 +268,7 @@ void packed_changed(void) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
     }
-    for (g = 0; g < 24; g++) {
+    for (g = 0; g < 26; g++) {
         if (stages_on >> g & 1 && g != 21 && g != 22) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
@@ -473,6 +473,10 @@ s32 video_stage_ahead(u32 stage, const u16* raw, JOB* job) {
    its music go on meanwhile, as when there is no time to unpack. */
 static u16 want[16];
 static u32 wants, missing;
+
+static s32 page_at_hand(u32 page) {
+    return page_frame[page] != NONE || spare_find(page) >= 0;
+}
 
 static s32 page_here(u32 page) {
     u32 i;
@@ -792,6 +796,7 @@ static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
     u32 g, low, high, mid, pos, key = s->src + (at >> 4), h = (key ^ key >> 10) % FOUND;
     const u8 *on, *r;
     const u32* e;
+    s32 later;
     *wait = 0;
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
     return 0;           /* the big endian bench unpacks them all */
@@ -820,8 +825,10 @@ static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
             }
         }
         pos = packed_directory[g][0] + low;
-        /* the menus are in the plan once a match is decided: the last blows must not wait for their directory */
-        if (video_fight && (g == PACKED_STAGE + 21 || g == PACKED_STAGE + 22) && page_frame[pos] == NONE && spare_find(pos) < 0) {
+        /* What comes after a match is in the plan once it is decided (the menus, a bonus stage and Sean for it), and some of
+           its graphics are the effects' too: the last blows must not wait for it. */
+        later = video_fight && (g < 20 ? !(video_fight >> g & 1) : g == PACKED_STAGE + 21 || g == PACKED_STAGE + 22 || g > PACKED_STAGE + 23);
+        if (later && !page_at_hand(pos)) {
             continue;
         }
         if (preparing && !page_here(pos)) {
@@ -841,6 +848,9 @@ static const u8* packed_record(const STREAM* s, u32 at, u32* wait) {
             continue;
         }
         pos = e[low * 2 + 1];
+        if (later && !page_at_hand(pos / GFX_PAGE)) {
+            continue;
+        }
         if (preparing && !page_here(pos / GFX_PAGE)) {
             *wait = 1;
             return 0;

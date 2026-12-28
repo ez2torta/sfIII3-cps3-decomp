@@ -382,7 +382,7 @@ u32 vbench_sum(void);
 static u32 bad_count, frozen;
 void plat_frame(void) {
     static u32 p1, p2, sys, kicks;
-    alarm(5);        /* a frame that never ends */
+    alarm(30);       /* a frame that never ends; the PC may stop for some seconds by itself */
     printf("%u G%d.%d.%d.%d dma%u:%08x spr%08x col%08x ss%08x vid%08x snd%08x\n", hw_frame, G_No0, G_No1, G_No2, G_No3, dma_count, dma_sum,
            sum16(hw_sprite_ram, sizeof(hw_sprite_ram)), sum16(hw_color_ram, sizeof(hw_color_ram)),
            sum16(hw_ss_ram, sizeof(hw_ss_ram)), sum16(hw_video_reg, sizeof(hw_video_reg)), sum16(hw_sound_reg, 0x202));
@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
     signal(SIGSEGV, on_signal);
     signal(SIGFPE, on_signal);
     signal(SIGALRM, on_signal);
-    alarm(5);
+    alarm(30);
     video_init();
     if (sound) {
         sound_start();

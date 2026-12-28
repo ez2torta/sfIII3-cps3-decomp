@@ -12,6 +12,7 @@
 #include "work.h"
 #include "romdata.h"
 #include "extern.h"
+#include "fighter.h"
 #include "hw.h"
 #include "load.h"
 
@@ -52,7 +53,7 @@ u8 bios_area_code = 0;
  * the common handler, 0x400, but for these. */
 #define V(a) 0x0000, a
 #define V4 V(0x400), V(0x400), V(0x400), V(0x400)
-static const u16 bios_start[504] = {
+static const u16 bios_start[HW_NULL_KNOWN / 2] = {
     V(0x0400), 0x0208, 0x0000, V(0x0400), 0x0208, 0x0000,
     V(0x0000), V(0x0400), V(0x1F84), V(0x0400), V(0x0400), V(0x1F9C), V(0x1FB4), V(0x0400),
     V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4, V4,
@@ -667,7 +668,17 @@ static s32 char_free(u32 at, u32 pages) {
     return at + pages <= hw_char_pool_pages;
 }
 
-/* a place for them, or -1. evict: 1: those who are not to fight may go; 2: anybody, the one not asked for for longest */
+/* one of the two that fight, or the bonus stage's: there Sean is in the place of who lost, whom My_char still names when it begins */
+static s32 char_kept(u32 who) {
+    if (G_No0 == G0_GAME && G_No1 == G1_BONUS) {
+        return who == char_of(My_char[WINNER]) || Bonus_Type == BONUS_PARRY && who == char_of(PL_SEAN);
+    }
+    return who == char_of(My_char[0]) || who == char_of(My_char[1]);
+}
+
+/* a place for them, or -1. evict: 1: a scene begins: those who are not to fight go first, and then, as nobody
+   has their addresses yet, one of the two that is in the middle of the room and leaves none for the other: it comes back at an
+   end. 2: anybody, the one not asked for for longest */
 static s32 char_place(u32 who, s32 evict) {
     u32 pages = (hw_char_dir[who - 1].bytes + hw_char_dir[who - 1].relocs * 2 + CG_PAGE - 1) / CG_PAGE, at, n;
     s32 i, k, best, kept, best_kept;
@@ -691,13 +702,13 @@ static s32 char_place(u32 who, s32 evict) {
             if (resident[i].who == 0) {
                 continue;
             }
-            kept = resident[i].who == char_of(My_char[0]) || resident[i].who == char_of(My_char[1]);
+            kept = char_kept(resident[i].who);
             if (best < 0 || kept < best_kept || kept == best_kept && resident[i].used < resident[best].used) {
                 best = i;
                 best_kept = kept;
             }
         }
-        if (evict == 0 || best < 0 || best_kept && evict < 2) {
+        if (evict == 0 || best < 0 || best_kept && evict < 2 && !(char_kept(who) && resident[best].at && resident[best].at + resident[best].pages < hw_char_pool_pages)) {
             return -1;
         }
 #ifdef LATE_TICKS       /* on the PC, whoever still looks there shall be noticed */

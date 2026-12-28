@@ -175,6 +175,12 @@ for name, count in (("PLS02", 4), ("PLS01", 1)):
     sub(f"src/{name}.c", r"(\w+(?:->wu\.|->)h_hos)->", r"HW_NULL(\1, 0)->", count)
     files[f"src/{name}.c"] = '#include "hw.h"\n' + files[f"src/{name}.c"]
 
+# effects without boxes: a blow may look at their hands (attack_hit_check)
+sub("src/CHARMOVE.c", r"(wk->h_\w+) = (wk->\w+_adrs) \+ (wk->cg_ja\.\w+|\(wk->cg_ja\.bhix \+ wk->cg_ja\.haix\));", r"\1 = HW_NULL_AT(\2, \3);", 6)
+files["src/CHARMOVE.c"] = '#include "hw.h"\n' + files["src/CHARMOVE.c"]
+text("src/EFFC3.c", "&wk->hand_adrs[wk->cg_ja.bhix + wk->cg_ja.haix]", "HW_NULL_AT(wk->hand_adrs, wk->cg_ja.bhix + wk->cg_ja.haix)")
+files["src/EFFC3.c"] = '#include "hw.h"\n' + files["src/EFFC3.c"]
+
 # the bonus car touches the player before it has its boxes
 text("src/PLS02.c", "&efw->hosei_adrs[ix].hos_box[0]", "HW_NULL(efw->hosei_adrs, ix)->hos_box")
 # Sean throws the bonus stage's balls without an attack entry

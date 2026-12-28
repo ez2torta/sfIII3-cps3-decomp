@@ -76,6 +76,9 @@ void force_frame(void);
 const void* hw_null(u32 ofs);
 u32 hw_char_ptr(u32 p);
 extern s32 hw_call_se_deep;             /* see Call_Se in prep.py */
+/* the same for an address that is only noted, most of them never to be used: past the known words it stays as it is */
+#define HW_NULL_AT(p, i) ((p) || ((i) + 1) * sizeof((p)[0]) > HW_NULL_KNOWN ? &(p)[i] : (__typeof__(&(p)[0]))hw_null((i) * sizeof((p)[0])))
+#define HW_NULL_KNOWN 1008
 #define HW_NULL(p, i) ((p) ? &(p)[i] : (__typeof__(&(p)[0]))hw_null((i) * sizeof((p)[0])))
 
 /* a player's super art, or the BIOS seen as one while the pointer is 0 (read only) */

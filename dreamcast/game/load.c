@@ -29,9 +29,10 @@ static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
-/* those that have graphics made ready: the stages, and as if they were three more, the title, the menus and Q's third super art */
-#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART)
-#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) - SCENE_STAGE)
+/* those that have graphics made ready: the stages, and as if they were five more, the title, the menus, Q's third super art and the bonus stages */
+#define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART \
+    || (what) == SCENE_CAR || (what) == SCENE_SEAN)
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -48,9 +49,13 @@ static void add(u32 what) {
 }
 
 /* My_char counts Shin Gouki apart; his patterns are Gouki's. 0 is Gill, and also nobody yet */
+static u32 group_of(u32 fighter) {
+    return fighter > 14 ? fighter - 1 : fighter;
+}
+
 static void add_fighter(u32 fighter) {
     if (fighter != 0 && fighter <= 20) {
-        add(FIGHTER + (fighter > 14 ? fighter - 1 : fighter));
+        add(FIGHTER + group_of(fighter));
     }
 }
 
@@ -167,9 +172,12 @@ static void plan_game(void) {
             add(SCENE_ENDING + End_PL);
         }
         break;
-    case G1_BONUS:
-        add_pair();
-        add(Bonus_Type == BONUS_PARRY ? SCENE_SEAN : SCENE_CAR);
+    case G1_BONUS:                  /* without the one who lost, who is still in My_char when it begins */
+        add_fighter(My_char[WINNER]);
+        if (My_char[WINNER] == 18 && Super_Arts[WINNER] == 2) {
+            add(SCENE_Q_ART);
+        }
+        add_bonus(Bonus_Type);
         break;
     default:
         add(SCENE_MENUS);
@@ -312,7 +320,7 @@ static u32 gate_needs(void) {
 s32 load_gate(void) {
     static u32 was;
     u32 now = G_No0 << 16 | G_No1 << 8 | (G_No0 != G0_GAME && D_No0 == 1 && D_No1 <= 1), needs, i, waited = 0;
-    video_fight = G_No0 == G0_GAME && G_No1 == G1_FIGHT;
+    video_fight = G_No0 == G0_GAME && G_No1 == G1_FIGHT ? 1u << 31 | 1 << group_of(My_char[0]) | 1 << group_of(My_char[1]) : 0;
     if (now == was) {
         return 0;
     }
