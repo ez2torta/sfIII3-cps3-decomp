@@ -14,26 +14,32 @@
 #include "fighter.h"
 #include "hw.h"
 #include "load.h"
+#include "train.h"
 #include "sound.h"
 #include "video.h"
 
 enum { SCENE_OPENING, SCENE_TITLE, SCENE_MENUS, SCENE_FIGHT, SCENE_CAR, SCENE_SEAN, SCENE_STAGE, SCENE_ENDING = SCENE_STAGE + 21,
-       SCENES = SCENE_ENDING + 21, SCENE_Q_ART, SCENE_GILL };
+       SCENES = SCENE_ENDING + 21, SCENE_Q_ART, SCENE_GILL, SCENE_EXTRA };
 typedef struct {
     const u16* pages;
     const u16* codes;
 } SCENE;
 #include "scenes.h"
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
+#ifdef EXTRA_STAGE
+static const SCENE extra = { (const u16[]){ 2048, EXTRA_STAGE, 0 }, (const u16[]){ 10, 11, 0 } };        /* with Ken's music */
+#else
+#define extra scenes[SCENE_FIGHT]
+#endif
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
-#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : &scenes[what])
+#define SCENE_OF(what) ((what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) == SCENE_EXTRA ? &extra : &scenes[what])
 
 /* what to have, most urgent first: a scene, or FIGHTER + the group of a fighter */
 #define FIGHTER 0x80
 /* those that have graphics made ready: the stages, and as if they were six more, the title, the menus, Q's third super art, the bonus stages and what is only Gill's */
 #define IS_STAGE(what) ((what) >= SCENE_STAGE && (what) <= SCENE_STAGE + 20 || (what) == SCENE_TITLE || (what) == SCENE_MENUS || (what) == SCENE_Q_ART \
-    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL)
-#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) - SCENE_STAGE)
+    || (what) == SCENE_CAR || (what) == SCENE_SEAN || (what) == SCENE_GILL || (what) == SCENE_EXTRA)
+#define STAGE_NUMBER(what) ((what) == SCENE_TITLE ? 21 : (what) == SCENE_MENUS ? 22 : (what) == SCENE_Q_ART ? 23 : (what) == SCENE_CAR ? 24 : (what) == SCENE_SEAN ? 25 : (what) == SCENE_GILL ? 26 : (what) == SCENE_EXTRA ? 27 : (what) - SCENE_STAGE)
 #define PLAN 8
 static u8 plan[PLAN], plan_new[PLAN];
 static u32 planned;
@@ -61,7 +67,9 @@ static void add_fighter(u32 fighter) {
 }
 
 static void add_stage(s32 stage) {
-    if (stage >= 0 && stage <= 20) {
+    if (train_stage && G_No0 == G0_GAME) {
+        add(SCENE_EXTRA);
+    } else if (stage >= 0 && stage <= 20) {
         add(SCENE_STAGE + stage);
     }
 }
@@ -227,7 +235,7 @@ static void plan_sound(void) {
         u32 what = plan[i] - 1;
         if (what >= FIGHTER) {
             groups[n++] = what - FIGHTER;
-        } else if (what >= SCENE_STAGE && what <= SCENE_STAGE + 20) {
+        } else if ((what >= SCENE_STAGE && what <= SCENE_STAGE + 20) || what == SCENE_EXTRA) {
             for (k = 0; SCENE_OF(what)->codes[k] && c < 15; k++) {
                 codes[c++] = SCENE_OF(what)->codes[k];
             }

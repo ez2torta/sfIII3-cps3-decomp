@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mktiles.py <sfiii3.zip> <dir> : gfx.bin, packed.h and gfxsums.bin
+"""mktiles.py <sfiii3.zip> <dir> [sfiii2.zip] : gfx.bin, packed.h, extra.h and gfxsums.bin
 
 gfx.bin is the graphics SIMMs as the video chip addresses them (2048 pages of 32 KB), and after them the fighters' tiles
 made ready in part, so that the console has little to do with them:
@@ -21,7 +21,7 @@ A transfer of more than 16 tiles has a block for each 16, and the nth is in the 
 
 After the fighters come the effects of every match, as one more, and then the stages, one each. The blocks of each are together, those of the graphics that are used most first (../game/fighters.h says which).
 """
-import array, bisect, re, struct, sys
+import array, bisect, re, struct, sys, zipfile
 from pathlib import Path
 
 from cps3gfx import Gfx, REPO, twiddle_order
@@ -35,6 +35,59 @@ COMMON = {1390, 1395, 1399, 1430, 1431, 1450, 1451, 1452, *range(1412, 1420), *r
 OWN = {16: set(range(876, 886))}
 KO = 0x209F880, 0x209F800, 0x14FF   # the rays behind the K.O. (akebono_initialize): source, dictionary, size
 gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
+
+
+def second_impact(path):
+    """San Francisco, of 2nd Impact, as more pages after the ROM: the colours (by day and in the shade), and then the transfer with
+    its dictionary in front. prep.py has the same numbers. Returns the pages and the map (25 cells of 16x16 tiles)"""
+    STAGE, COLOURS, SHADE, COLOUR_BYTES = 12, 0x27C6280, 0, 0xA80
+    with zipfile.ZipFile(path) as z:
+        chips = [z.read(f"sfiii2-simm1.{i}") for i in range(4)]
+        prog = lambda at, n: bytes(chips[a & 3][a >> 2] for a in range(at, at + n))    # only its first MB is encrypted
+        pairs = {}
+
+        def graphics(at, n):
+            r = bytearray()
+            for a in range(at, at + n):
+                chip = a >> 22 << 1 | a & 1
+                if chip not in pairs:
+                    pairs[chip] = z.read(f"sfiii2-simm{3 + chip // 8}.{chip % 8}")
+                r.append(pairs[chip][(a & 0x3FFFFF) >> 1])
+            return bytes(r)
+
+        prep, size, src, _ = struct.unpack(">4I", prog(0x162428 + 16 * STAGE, 16))
+        assert (prep, size, src) == (0x1218000, 0x66AF, 0x1218080), "not the sfiii2.zip this was written for"
+        shade = struct.unpack(">3I", prog(0x170C84 + 12 * (154 - 52), 12))
+        day = struct.unpack(">3I", prog(0x170C84 + 12 * (153 - 52), 12))
+        assert day == (COLOURS, 0x2000, COLOUR_BYTES) and shade[1:] == (0x12000, COLOUR_BYTES), (day, shade)
+        colours = graphics(day[0] - 0x400000, COLOUR_BYTES) + graphics(shade[0] - 0x400000, COLOUR_BYTES)
+        tiles = graphics(prep * 2 - 0x400000, 0x100 + (size + 1) * 16)
+        at = struct.unpack(">I", prog(0x162680 + 4 * STAGE, 4))[0] - 0x6000000
+        cells = list(struct.unpack(f">{25 * 512}H", prog(at, 25 * 1024)))
+    # The far layer is blank where the bow of the yacht leaves it in sight, at the right end (something that moves may have been
+    # in front). Not in the original: the pier of the bridge goes down to the water, and the city goes on behind, as in a mirror
+    tile = lambda x, y: ((1 + y // 16 * 4 + x // 16) * 256 + y % 16 * 16 + x % 16) * 2
+    for x in range(38, 46):
+        to, of = tile(x, 23), tile(x, 22) if x >= 43 else tile(91 - x, 23)
+        assert cells[to] == 0x287 * 2
+        cells[to:to + 2] = cells[of], cells[of + 1] ^ (0 if x >= 43 else 0x1000)
+    for y in 21, 22, 23:                    # its last tile leaves a white line at the edge
+        assert cells[tile(45, y)] == 0x282 * 2
+        cells[tile(45, y)] = 0x26B * 2
+    whole, gfx.rom = gfx.rom, tiles         # only to see how long it is
+    used = gfx.dec6(0x200080, 0x200000, (size + 1) * 16)[2]
+    gfx.rom = whole
+    tiles = tiles[:0x100 + used]
+    return colours + bytes(-len(colours) % PAGE) + tiles + bytes(-len(tiles) % PAGE), cells, size
+
+
+extra, cells = b"", None
+if len(sys.argv) > 3:
+    extra, cells, extra_size = second_impact(sys.argv[3])
+    gfx.rom += extra
+    ROM_PAGES += len(extra) // PAGE
+    STAGES += 1
+    GROUPS += 1
 order = twiddle_order(4)            # as twiddle[] in dc.c
 
 # the tier of each page of the ROM, for each fighter
@@ -209,6 +262,10 @@ add_screen("CAR", BONUS)
 add_screen("SEAN", BONUS)
 stage_pages.append({*range(652, 682), *range(764, 768)})     # Gill's, among the patterns of the effects: how he comes, and how he goes
 transfers.append({})
+if extra:
+    stage_pages.append(set(range(2048, ROM_PAGES)))
+    transfers.append({})
+    add_long(transfers[-1], (2049 * PAGE + 0x400100) >> 1, (2049 * PAGE + 0x400000) >> 1, extra_size)
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)
@@ -303,6 +360,11 @@ for g in range(GROUPS):
     h.append("    { " + ", ".join("(const u16[]){ " + "".join(f"{a}, {b}, " for a, b in r) + "0 }" for r in runs[g]) + " },")
 h += ["};", "#endif", ""]
 (out / "packed.h").write_text("\n".join(h))
+h = ["/* made by ../tools/mktiles.py: a stage of 2nd Impact, if its ROM was there */"]
+if extra:
+    h += [f"#define EXTRA_STAGE {ROM_PAGES - 2048}         /* its pages, from the 2048th */", f"const u16 extra_map[{len(cells)}] = {{"]
+    h += ["    " + " ".join(f"{v:#x}," for v in cells[i:i + 32]) for i in range(0, len(cells), 32)] + ["};"]
+(out / "extra.h").write_text("\n".join(h) + "\n")
 size = [sum(b for r in runs[g] for a, b in r) * PAGE / 1048576 for g in range(FIGHTERS)]
 print(f"effects of every match: {sum(b for r in runs[FIGHTERS] for a, b in r)} pages", file=sys.stderr)
 print(f"{sum(map(len, keys))} transfers, {pages} pages ({len(data) / 1048576:.0f} MB); MB per fighter {min(size):.1f} to {max(size):.1f}", file=sys.stderr)

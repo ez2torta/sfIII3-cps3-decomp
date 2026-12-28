@@ -61,6 +61,38 @@ text("src/HITCHECK.c", "            check_result_extra();\n        }\n    }\n", 
 for name, count in (("PLPDM", 2), ("PLPCA", 1)):
     text(f"src/{name}.c", "wk->wu.vital_new -= wk->wu.dm_vital;", "if (train_on) {\n            train_hurt(wk);\n        }\n        wk->wu.vital_new -= wk->wu.dm_vital;", count)
 
+
+# ---- a stage of 2nd Impact for the training mode, as background 18, which no stage of the game uses (bg_index_tbl). Its
+# graphics are where mktiles.py puts them: the colours in page 2048 of gfx.bin, the tiles from page 2049
+def row(name, table, n, new):
+    """Replace the nth entry of a table: one of its top level braces, or one value"""
+    s = files[name]
+    start = s.index("{", s.index("=", s.index(table))) + 1
+    depth, begin, k = 0, start, 0
+    for i in range(start, len(s)):
+        depth += (s[i] == "{") - (s[i] == "}")
+        if s[i] == "," and depth == 0 or depth < 0:
+            if k == n:
+                files[name] = s[:begin] + " " + new + s[i:]
+                return
+            assert depth == 0, (table, n)
+            k, begin = k + 1, i + 1
+
+
+row("data/bg000_tbl.c", "const BG_GFX bg_gfx_tbl[23]", 18, "{ 0x2204000, 0x66AF, 0x2204080, 1 }")
+row("data/bg000_tbl.c", "const s32 msp[23]", 18, "{ { 0x8000, 0x8000 }, { 0x10000, 0x10000 }, { 0, 0 } }")
+row("data/bg000_tbl.c", "const u32 bg_cg_src_tbl[23]", 18, "(u32)extra_map")
+row("data/bg000_tbl.c", "const s16 limit_tbl3[23]", 18, "{ { 173, 792, 233, 732, 256, 256 }, { 228, 796, 284, 740, 272, 272 }, { 209, 756, 265, 700, 272, 272 } }")
+text("data/bg000_tbl.c", "extern const u16 debug_scene_scrn_data[17][16][32];", "extern const u16 debug_scene_scrn_data[17][16][32];\nextern const u16 extra_map[];")
+row("data/bg_data2.c", "const u16 bg_palette_no_tbl[23]", 18, "46")
+row("data/bg_data2.c", "const u16 bg_color2_tbl[23]", 18, "47")
+row("src/bg000.c", "bg_map_tbl[23][3]", 18, "{ bg_scr_record_data, bg_scr_record_00_1, 0 }")
+row("src/tate00.c", "(*ta_move_tbl[23])()", 18, "BG_extra")
+text("include/extern.h", "extern s32 train_on;", "extern s32 train_on, train_stage;\nvoid BG_extra(void);\nextern const XFER extra_colours[2];")
+text("src/bg000.c", "    bg_w.bg_index = bg_index_tbl[bg_w.stage][bg_w.area];", "    bg_w.bg_index = train_stage ? 18 : bg_index_tbl[bg_w.stage][bg_w.area];")
+text("src/color3rd.c", "&bg_color_tbl[ix]", "(ix >= 46 ? &extra_colours[ix - 46] : &bg_color_tbl[ix])")
+text("src/color3rd.c", "&bg_color_tbl[(u8)col_no]", "((u8)col_no >= 46 ? &extra_colours[(u8)col_no - 46] : &bg_color_tbl[(u8)col_no])")
+
 # ---- hardware: the memory map becomes arrays, the interrupt mask a call (hw.h, kernel.c)
 files["include/cps3.h"] = '#include "hw.h"\n'
 sub("include/extern.h", r"char \* _builtin_strcpy\(.*\n", "")

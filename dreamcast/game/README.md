@@ -93,6 +93,10 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   Some do not fit the drawing (the landing of a jumping attack keeps standing boxes): that is the game's own data.
 - **Meter**: startup counts the first active frame; frames stopped by a hit are not counted. Advantage is who can act first.
 - **Dummy**: guard and parry are put in the command work for the hit test only. The recording holds 900 frames of controller 1.
+- **San Francisco**, of 2nd Impact ("ESCENARIO AL ELEGIR", one left of the first): only if `rom/sfiii2.zip` was there when `gfx.bin` was
+  made. It is background 18 of the game's tables, which no stage uses, with the colours, speeds and camera limits of the original;
+  `mktiles.py` adds its graphics after the ROM's. The rest of the game takes it for Ken's stage, music included. Nothing in it moves by
+  itself yet, and behind the bow of the yacht a gap of the far layer is filled with its own tiles.
 
 ## Sound
 

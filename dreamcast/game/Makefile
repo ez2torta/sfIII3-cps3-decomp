@@ -105,7 +105,7 @@ $(OBJ)/plat/soft.o $(OBJ)/plat/vbench.o $(OBJ)/plat/sbench.o: $(OBJ)/plat/%.o: %
 $(OBJ)/plat/host.o: host.c train.h hw.h soft.h load.h video.h sound.h $(OUT)/packed.h
 	$(CC) -std=gnu11 -w -O1 -DCGCHAR='"$(if $(filter be,$(HOST)),cgchar-be,cgall-$(HOST)).bin"' -fsigned-char -fno-strict-aliasing -DTASK_STACK=$(STACK) -I$(GEN)/include -I. -I$(OUT) -c -o $@ $<
 
-$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o $(OBJ)/plat/tour.o $(OBJ)/plat/train.o: $(OBJ)/plat/%.o: %.c train.h video.h sound.h load.h hw.h scenes.h $(OUT)/packed.h
+$(OBJ)/plat/video.o $(OBJ)/plat/sound.o $(OBJ)/plat/load.o $(OBJ)/plat/force.o $(OBJ)/plat/tour.o $(OBJ)/plat/train.o: $(OBJ)/plat/%.o: %.c train.h video.h sound.h load.h hw.h scenes.h $(OUT)/packed.h $(OUT)/extra.h
 	$(CC) $(GAME_FLAGS) $(if $(filter dc,$(HOST)),,-DTRACE) -std=gnu99 -I. -I$(OUT) -I$(GEN)/include -c -o $@ $<
 
 $(OBJ)/plat/cg_data.o: cg_data.S $(CG) $(SND)
@@ -127,7 +127,8 @@ $(OUT)/snd-%.bin: ../tools/mksnd.py ../tools/sndset.py
 	$(PY) $< $(REPO)/rom/sfiii3nr1.zip $@ $*
 
 # the graphics ROM and the fighters' tiles made ready in part; needs gcc (the decompressor)
-$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py ../tools/usage.txt fighters.h scenes.h
-	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT)
+# with rom/sfiii2.zip there, one stage of 2nd Impact comes too, for the training mode
+$(OUT)/gfx.bin $(OUT)/packed.h $(OUT)/extra.h $(OUT)/gfxsums.bin &: ../tools/mktiles.py ../tools/cps3gfx.py ../tools/usage.txt fighters.h scenes.h $(wildcard $(REPO)/rom/sfiii2.zip)
+	$(PY) $< $(REPO)/rom/sfiii3.zip $(OUT) $(wildcard $(REPO)/rom/sfiii2.zip)
 
 .PHONY: all prep cdi

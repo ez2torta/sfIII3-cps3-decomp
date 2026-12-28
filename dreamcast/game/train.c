@@ -8,7 +8,9 @@
  */
 #include "structs.h"
 #include "work.h"
+#include "fighter.h"
 #include "hw.h"
+#include "extra.h"
 #include "train.h"
 
 s32 train_on;
@@ -53,7 +55,45 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "ELEGIR PERSONAJES" },
 };
 #define IS(o) (option[o].value)
-#define STAGES 21               /* 0: the game's choice; then stage - 1 */
+#ifdef EXTRA_STAGE
+#define STAGES 22               /* 0: the game's choice; then stage + 1, and the one of 2nd Impact */
+#else
+#define STAGES 21
+#endif
+
+/* ---- the stage of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
+
+s32 train_stage;
+const XFER extra_colours[2] = { { 0x4400000, 0x4000, 0xA80 }, { 0x4400A80, 0x14000, 0xA80 } };      /* page 2048 */
+#ifndef EXTRA_STAGE
+const u16 extra_map[1];
+#endif
+
+void bg_base_move_common(void);
+void bg_move_common(void);
+void zoom_ud_check(void);
+void bg_pos_hosei2(void);
+void Bg_Family_Set(void);
+
+static void extra_layer(s32 n, void (*move)(void)) {
+    bgw_ptr = &bg_w.bgw[n];
+    if (bgw_ptr->r_no_0) {
+        move();
+        return;
+    }
+    bgw_ptr->r_no_0++;
+    bgw_ptr->old_pos_x = bgw_ptr->xy[0].disp.pos = bgw_ptr->pos_x_work = 0x200;
+    bgw_ptr->hos_xy[0].cal = bgw_ptr->wxy[0].cal = bgw_ptr->xy[0].cal;
+    bgw_ptr->zuubun = 0;
+}
+
+void BG_extra(void) {
+    extra_layer(1, bg_base_move_common);
+    extra_layer(0, bg_move_common);
+    zoom_ud_check();
+    bg_pos_hosei2();
+    Bg_Family_Set();
+}
 
 static s32 menu_open, cursor, stepping;
 static u32 ticks;               /* frames of the picture, also with the game stopped */
@@ -673,8 +713,9 @@ void train_controls(u16* io) {
         Select_Timer = 48;
         Unit_Of_Timer = 50;
         if (IS(O_STAGE)) {
-            bg_w.stage = Battle_Country = IS(O_STAGE) - 1;
+            bg_w.stage = Battle_Country = IS(O_STAGE) == 22 ? PL_KEN : IS(O_STAGE) - 1;     /* it was Ken's */
         }
+        train_stage = IS(O_STAGE) == 22;
         menu_open = recording = 0;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -936,7 +977,9 @@ static void menu_draw(void) {
         }
         text(option[i].name, 48, y, rgb);
         if (i == O_STAGE) {
-            if (IS(i)) {
+            if (IS(i) == 22) {
+                text("SAN FRANCISCO", 200, y, rgb);
+            } else if (IS(i)) {
                 number(IS(i) - 1, 200, y, rgb, 0);
             } else {
                 text("EL DEL JUEGO", 200, y, rgb);
