@@ -98,6 +98,10 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   over the player select and in a fight. After the winner scene (`event_over`, called by Game03 and Game04) it asks, fights again, or
   goes to the player select. In the fights the arcade's own event mode is on, so nobody is asked to continue. "EXTRAS DE 2ND IMPACT"
   takes those stages and tunes out of the lists. On the bench: `EVENT=1 TRAIN="20:1 22:1"`, options as numbered in `train.c`.
+- "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
+  are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
+  loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.
+- The judges of a round that the clock ends are read when 20 seconds are left (`judges[]` in `load.c`).
 - "PAUSA EN PELEA" NO: a press of Start does nothing in a fight, the menu opens when it is held for 2 seconds. "ESCENARIO" AL AZAR
   (event only) draws one at each player select, never the one before; rematches keep it.
 - "VOLVER AL MENU INICIAL" starts the console again. On a TV in 240p the first menu uses the training mode's letters.

@@ -134,6 +134,8 @@ static void plan_demo(void) {
 }
 
 static u32 over;         /* the match has been decided */
+static u32 late;         /* the clock of the round is running out */
+static const u16 judges[] = { 1390, 4, 1420, 1, 952, 1, 954, 3, 886, 1, 945, 1, 0 };    /* who decide a round that the clock ends */
 
 /* the two of the match, and what the art of one brings */
 static void add_pair(void) {
@@ -225,6 +227,9 @@ static void plan_video(void) {
             video_plan_pages(SCENE_OF(what)->pages, WORTHS - 1);
         }
     }
+    if (late) {
+        video_plan_pages(judges, WORTHS - 1);
+    }
     for (i = 0; i < PLAN && plan[i]; i++) {
         if (IS_STAGE(plan[i] - 1u)) {
             video_plan_stage(STAGE_NUMBER(plan[i] - 1u), SCENE_OF(plan[i] - 1)->pages);
@@ -275,6 +280,15 @@ static void plan_make(void) {
         changed |= plan[i] != plan_new[i];
         plan[i] = plan_new[i];
     }
+    {
+        u32 was = late;
+        late = G_No0 == G0_GAME && G_No1 == G1_FIGHT && (late ? Counter_hi <= 20 : Counter_hi > 0 && Counter_hi <= 20);
+        if (late != was && !changed) {
+            budget = 250;
+            rest = 0;
+            plan_video();
+        }
+    }
     if (changed) {
         budget = 250;
         rest = 0;
@@ -300,6 +314,9 @@ static s32 plan_job(u32 least) {
         } else if ((IS_STAGE(n) ? video_stage_ahead(STAGE_NUMBER(n), SCENE_OF(n)->pages, &job) : video_pages_ahead(SCENE_OF(n)->pages, &job)) || sound_codes_ahead(codes_of(n), &job)) {
             return 1;
         }
+    }
+    if (late && video_pages_ahead(judges, &job)) {
+        return 1;
     }
     for (w = WORTHS - 2; w >= least; w--) {
         for (i = 0; i < PLAN && plan[i]; i++) {

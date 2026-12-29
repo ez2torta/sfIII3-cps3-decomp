@@ -22,7 +22,7 @@ s32 train_on;
 /* ---- the options */
 
 enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
-       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, OPTIONS };
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, O_SAVE, O_LOAD, OPTIONS };
 enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
@@ -69,10 +69,12 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "EXTRAS DE 2ND IMPACT", no_yes, 1 },
     { "VOLVER AL MENU INICIAL" },
     { "PAUSA EN PELEA", pause_of, 1 },
+    { "GUARDAR SITUACION" },
+    { "CARGAR SITUACION" },
 };
 /* what each mode shows, in order */
 static const u8 rows_train[] = { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
-                                 O_RECORD, O_CENTER, O_CORNER, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
+                                 O_RECORD, O_CENTER, O_CORNER, O_SAVE, O_LOAD, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
 static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 #define EVENT (train_on == TRAIN_EVENT)
 #define ROWS ((s32)(EVENT ? sizeof(rows_event) : sizeof(rows_train)))
@@ -651,6 +653,8 @@ static s32 dummy_right(void) {  /* it looks to the right */
     return plw[0].wu.xyz[0].disp.pos >= plw[1].wu.xyz[0].disp.pos;
 }
 
+static s32 kept_life[2];        /* of the situation loaded last: the life that is refilled */
+
 static void keep_filled(void) {
     static const s16 life[3] = { 160, 80, 16 };
     s32 p;
@@ -659,7 +663,7 @@ static void keep_filled(void) {
         SA_WORK* sa = &super_arts[p];
         if (track[p].free) {
             if (++hurt[p].quiet > 40) {
-                plw[p].wu.vital_new = life[IS(O_LIFE)];
+                plw[p].wu.vital_new = kept_life[p] ? kept_life[p] : life[IS(O_LIFE)];
             }
         } else {
             hurt[p].quiet = 0;
@@ -708,6 +712,50 @@ static void places(s32 a, s32 b) {
     }
     plw[0].wu.xyz[0].disp.pos = a;
     plw[1].wu.xyz[0].disp.pos = b;
+}
+
+/* A situation: where the two and the camera are, life, super art and stun; not what they are doing. Loaded, the fighters are held
+ * in their places until the camera has arrived, and the pads wait */
+#define RESTORE_TIME 180
+static struct {
+    s32 held, camera, x[2], life[2], store[2], gauge[2], stun[2];
+} spot;
+static s32 restoring;
+
+static void situation_save(void) {
+    s32 p;
+    spot.held = 1;
+    spot.camera = bg_w.bgw[1].wxy[0].disp.pos;
+    for (p = 0; p < 2; p++) {
+        spot.x[p] = plw[p].wu.xyz[0].disp.pos;
+        spot.life[p] = plw[p].wu.vital_new;
+        spot.store[p] = super_arts[p].store;
+        spot.gauge[p] = super_arts[p].gauge.i;
+        spot.stun[p] = piyori_type[p].now.timer;
+    }
+}
+
+static void situation_restore(void) {
+    s32 p;
+    if (plw[0].wu.routine_no[1] != PLAYER_NORMAL || plw[1].wu.routine_no[1] != PLAYER_NORMAL) {
+        restoring--;                    /* once both stand */
+        return;
+    }
+    places(spot.x[0], spot.x[1]);
+    for (p = 0; p < 2; p++) {
+        plw[p].wu.vital_new = spot.life[p];
+        super_arts[p].store = spot.store[p];
+        super_arts[p].gauge.i = spot.gauge[p];
+        piyori_type[p].now.timer = spot.stun[p];
+        sa_gauge_flash[p] |= 1;
+    }
+    restoring = bg_w.bgw[1].wxy[0].disp.pos == spot.camera ? 0 : restoring - 1;
+#ifdef TRACE
+    if (!restoring) {
+        fprintf(stderr, "SITUATION loaded: camera %d/%d x %d/%d %d/%d\n", bg_w.bgw[1].wxy[0].disp.pos, spot.camera,
+                plw[0].wu.xyz[0].disp.pos, spot.x[0], plw[1].wu.xyz[0].disp.pos, spot.x[1]);
+    }
+#endif
 }
 
 /* as when a new challenger comes in: the game itself wipes the screen and goes to the player select */
@@ -759,6 +807,21 @@ static void menu_frame(u32 down) {
         case O_STEP:
             stepping = aside = 1;
             return;
+        case O_SAVE:
+            situation_save();
+#ifdef TRACE
+            fprintf(stderr, "SITUATION saved: camera %d life %d %d x %d %d\n", spot.camera, spot.life[0], spot.life[1], spot.x[0], spot.x[1]);
+#endif
+            return;
+        case O_LOAD:
+            if (spot.held) {
+                restoring = RESTORE_TIME;
+                kept_life[0] = spot.life[0];
+                kept_life[1] = spot.life[1];
+                playing = -1;                   /* the recording begins again */
+                menu_open = 0;
+            }
+            return;
         case O_SELECT:
             if (G_No1 == G1_FIGHT) {
                 to_select();
@@ -785,6 +848,9 @@ static void menu_frame(u32 down) {
         IS(o) = (IS(o) + n + step) % n;
         if (o == O_DUMMY) {
             playing = -1;
+        }
+        if (o == O_LIFE) {
+            kept_life[0] = kept_life[1] = 0;
         }
         if (o == O_SECOND && !IS(o)) {      /* off: nor what was chosen */
             IS(O_STAGE) = IS(O_STAGE) > STAGES ? 0 : IS(O_STAGE);
@@ -980,6 +1046,10 @@ void train_controls(u16* io) {
             }
             plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording;
             keep_filled();
+            if (restoring) {
+                situation_restore();
+                mine = 0;
+            }
             if (recording) {            /* the first pad has player 2 */
                 if (mine || taped) {
                     tape[taped++] = dummy_right() ? mine : turned(mine);
@@ -993,7 +1063,7 @@ void train_controls(u16* io) {
                 }
             } else {
                 p[0] = mine;
-                p[1] = dummy_hands(raw[1] & ~PAD_START);
+                p[1] = restoring ? 0 : dummy_hands(raw[1] & ~PAD_START);
             }
             history_add(0, p[0]);
             history_add(1, p[1]);
@@ -1034,6 +1104,7 @@ void train_controls(u16* io) {
         }
 #endif
         recording = aside = 0;
+        spot.held = restoring = kept_life[0] = kept_life[1] = 0;
         menu_open &= EVENT;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -1284,15 +1355,15 @@ static void menu_draw(void) {
         "GILL", "ALEX", "RYU", "YUN", "DUDLEY", "NECRO", "HUGO", "IBUKI", "ELENA", "ORO", "YANG", "KEN", "SEAN", "URIEN", "AKUMA", "SHIN AKUMA",
         "CHUN-LI", "MAKOTO", "Q", "TWELVE", "REMY",
     };
-    s32 n, y = 24, pitch = EVENT ? 11 : 8;
+    s32 n, y = EVENT ? 24 : 15, pitch = EVENT ? 11 : 8;
     if (aside) {                        /* out of the way, to see */
         fill(60, 208, 324, 222, 0x101828);
         text("A: OTRO CUADRO   ARRIBA/ABAJO: MENU", 86, 211, WHITE);
         return;
     }
-    fill(38, 8, 346, EVENT ? 150 : 216, 0xE0B040);
-    fill(39, 9, 345, EVENT ? 149 : 215, 0x101828);
-    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, 12, YELLOW);
+    fill(38, EVENT ? 8 : 1, 346, EVENT ? 150 : 223, 0xE0B040);
+    fill(39, EVENT ? 9 : 2, 345, EVENT ? 149 : 222, 0x101828);
+    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, EVENT ? 12 : 4, YELLOW);
     for (n = 0; n < ROWS; n++, y += pitch) {
         s32 i = ROW(n);
         u32 rgb = n == cursor ? WHITE : GREY;
@@ -1300,7 +1371,9 @@ static void menu_draw(void) {
             fill(42, y - 1, 342, y + 8, 0x304870);
         }
         text(option[i].name, 48, y, rgb);
-        if (i == O_STAGE) {
+        if (i == O_LOAD) {
+            text(spot.held ? "LISTA" : "NADA GUARDADO", 200, y, rgb);
+        } else if (i == O_STAGE) {
 #if EXTRA_STAGES
             if (IS(i) > STAGES) {
                 text(extras[IS(i) - STAGES - 1].name, 200, y, rgb);
@@ -1324,7 +1397,7 @@ static void menu_draw(void) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
     }
-    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 139 : 205, GREY);
+    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 139 : 212, GREY);
 }
 
 void train_draw(u32 zoom_x, u32 zoom_y) {
