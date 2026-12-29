@@ -9,6 +9,7 @@
 #include <string.h>
 #include "structs.h"
 #include "work.h"
+#include "romdata.h"
 #include "fighter.h"
 #include "hw.h"
 #include "train.h"
@@ -22,7 +23,7 @@ s32 train_on;
 /* ---- the options */
 
 enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
-       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, O_SAVE, O_LOAD, OPTIONS };
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, O_SAVE, O_LOAD, O_DRILL, OPTIONS };
 enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
@@ -34,6 +35,7 @@ static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
 static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
 static const char* const guard_of[] = { "NO", "SIEMPRE", "TRAS EL PRIMER GOLPE", "AL AZAR", 0 };
 static const char* const parry_of[] = { "NO", "SIEMPRE", "AL AZAR", "ROJO: BLOQUEA Y PARRY", 0 };
+static const char* const drill_of[] = { "NO", "PARRY ROJO", 0 };
 static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
@@ -71,9 +73,10 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "PAUSA EN PELEA", pause_of, 1 },
     { "GUARDAR SITUACION" },
     { "CARGAR SITUACION" },
+    { "EJERCICIO", drill_of },
 };
 /* what each mode shows, in order */
-static const u8 rows_train[] = { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
+static const u8 rows_train[] = { O_GO, O_DRILL, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
                                  O_RECORD, O_CENTER, O_CORNER, O_SAVE, O_LOAD, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
 static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 #define EVENT (train_on == TRAIN_EVENT)
@@ -251,6 +254,7 @@ static u32 ticks;               /* frames of the picture, also with the game sto
 #define PAD_SHOTS 0x770
 #define PAD_START 0x1000
 #define PAD_LP 0x10
+#define PAD_HP 0x40
 #define PAD_LK 0x100
 
 /* up 1, down 2, left 4, right 8; LP MP HP 10 20 40, LK MK HK 100 200 400; start 1000 */
@@ -613,6 +617,152 @@ static void dummy_restore(void) {
     put = 0;
 }
 
+static s32 recording;
+
+/* ---- the red parry drill: pad 1 guards, lets go of the lever and taps forward (down, for a low blow) as the next blow of the
+ * string arrives. What happened is read from the game, and how early or late from the taps in its command work */
+enum { R_NONE, R_RED, R_EARLY, R_LATE, R_GUARD, R_PLAIN, R_HIT, R_BACK };
+#define KEN 11                  /* the rival that attacks by itself */
+#define LATE_TIME 12
+static struct {
+    s32 top[2];                 /* what the game gave the window that was opened last */
+    s32 blow;                   /* pictures since the last one that arrived */
+    s32 flag[2], ago[2];        /* the windows of forward and down, and the pictures since each was opened */
+    s32 guarding, stop, waited; /* before the blow is looked at; pictures since a guarded one without a tap */
+    s32 result, by, row, best, since;   /* since it was said */
+} red;
+
+static void red_said(s32 result, s32 by) {
+    red.result = result;
+    red.since = 0;
+    red.by = by;
+    if (result == R_RED) {
+        red.row++;
+        red.best = red.row > red.best ? red.row : red.best;
+    } else if (result != R_PLAIN) {
+        red.row = 0;
+    }
+#ifdef TRACE
+    fprintf(stderr, "RED %d by %d row %d picture %d\n", (int)result, (int)by, (int)red.row, (int)hw_frame);
+#endif
+}
+
+static void red_watch(s32 after) {
+    PLW* w = &plw[0];
+    s32 i;
+    if (!after) {
+        red.since++;
+        red.blow++;
+        for (i = 0; i < 2; i++) {
+            s32 now = w->cp->waza_flag[3 + i];
+            if (now > red.flag[i]) {
+                red.ago[i] = 0;
+                red.top[i] = now;
+                if (red.waited) {
+                    red_said(R_LATE, red.waited);
+                    red.blow = 0;       /* the tap was for the one that has gone: not for the next */
+                    red.waited = 0;
+                }
+            } else if (red.ago[i] < 99) {
+                red.ago[i]++;
+            }
+            red.flag[i] = now;
+        }
+        red.guarding = w->guard_chuu != 0 && w->guard_chuu < 5;
+        red.stop = w->wu.dm_stop;
+        if (red.waited && ++red.waited > LATE_TIME) {
+            red.waited = 0;
+        }
+        return;
+    }
+    if (w->wu.dm_stop == 0 || w->wu.dm_stop == red.stop) {
+        return;                 /* nothing arrived in this picture */
+    }
+    {
+        s32 n = w->wu.routine_no[2], rno = w->wu.routine_no[1];
+        s32 parried = rno != PLAYER_DAMAGE && n >= 31 && n <= 33;
+        s32 low = parried ? n == 33 : red.ago[1] < red.ago[0];
+        s32 window = red.top[low] - blocking_term_tbl[sel_sp_ch_tbl[plw[1].wu.kind_of_waza >> 3] == 0][low] + 1;
+        s32 tapped = red.ago[low] < red.blow;   /* for this blow and not the one before */
+        red.blow = 0;
+        red.waited = 0;
+        if (parried) {
+            if (red.guarding || red.result != R_RED || red.since > 60) {       /* what follows a red one is left to stand */
+                red_said(red.guarding ? R_RED : R_PLAIN, red.ago[low]);
+            }
+            return;
+        }
+        if (rno != PLAYER_DAMAGE || !red.guarding) {
+            return;             /* the first blow is to be guarded */
+        }
+        if (!tapped) {                  /* what was said of a try stands through the rest of the string */
+            if ((red.result == R_EARLY || red.result == R_LATE || red.result == R_BACK) && red.since < 30) {
+                return;
+            }
+            red_said(n >= 4 && n <= 7 ? R_GUARD : R_HIT, 0);
+            red.waited = 1;
+            return;
+        }
+        if (red.ago[low] >= window) {
+            red_said(R_EARLY, red.ago[low] - window + 1);
+            return;
+        }
+        /* in time and still guarded: the lever went back, which takes the parry away */
+        red_said(n >= 4 && n <= 7 ? R_BACK : R_HIT, 0);
+        red.waited = 1;
+    }
+}
+
+/* Ken comes close and does his strong rising punch, which hits more than once, again and again */
+static u32 red_hands(void) {
+    static s32 t;
+    s32 far = plw[1].wu.xyz[0].disp.pos - plw[0].wu.xyz[0].disp.pos;
+    u32 toward = far > 0 ? 4 : 8;
+    far = far > 0 ? far : -far;
+    if (t == 0) {
+        if (plw[1].wu.routine_no[1] != PLAYER_NORMAL || !track[0].free || !track[1].free) {
+            return 0;
+        }
+        if (far > 76) {
+            return toward;
+        }
+        t = 1;
+    }
+    t++;
+    if (t < 32) {
+        return 0;               /* a breath, to get the lever back */
+    }
+    if (t < 35) {
+        return toward;
+    }
+    if (t < 38) {
+        return 2;
+    }
+    if (t < 41) {
+        return 2 | toward | PAD_HP;
+    }
+    t = t > 110 ? 0 : t;
+    return 0;
+}
+
+static void red_draw(void) {
+    static const struct { const char* word; u32 rgb; } said[] = {
+        { "BLOQUEA EL PRIMER GOLPE Y HAZ PARRY", 0xFFFFFF }, { "PARRY ROJO!", 0x60FF60 }, { "TEMPRANO POR ", 0xFFD040 },
+        { "TARDE POR ", 0xFF7060 }, { "SOLO BLOQUEASTE", 0xB0B0B0 }, { "PARRY NORMAL: PRIMERO BLOQUEA", 0x80C0FF },
+        { "TE PEGO", 0xFF7060 }, { "NO VUELVAS ATRAS: SUELTA AL CENTRO", 0xFFD040 },
+    };
+    s32 x = text(said[red.result].word, red.result == R_NONE ? 87 : red.result == R_BACK || red.result == R_PLAIN ? 90 : 140, 38, said[red.result].rgb);
+    if (red.result == R_EARLY || red.result == R_LATE) {
+        number(red.by, x, 38, said[red.result].rgb, 0);
+    }
+    if (My_char[1] != KEN && IS(O_DUMMY) == D_STAND) {
+        text("CON ESTE RIVAL GRABA SU ATAQUE (O ELIGE A KEN)", 54, 46, 0xB0B0B0);
+    } else {
+        x = number(red.row, text("SEGUIDOS ", 130, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+        number(red.best, text("  MEJOR ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    }
+}
+
 void train_hits(s32 after) {
     s32 p;
     if (EVENT) {
@@ -623,6 +773,9 @@ void train_hits(s32 after) {
     }
     if (!fighting() || EXE_flag || Game_pause) {
         return;
+    }
+    if (IS(O_DRILL) && !recording) {
+        red_watch(after);
     }
     if (after) {
         dummy_restore();
@@ -683,6 +836,9 @@ static void keep_filled(void) {
 static u32 dummy_hands(u32 pad2) {
     PLW* d = &plw[1];
     u32 h = 0;
+    if (IS(O_DRILL) && IS(O_DUMMY) == D_STAND && My_char[1] == KEN) {
+        return red_hands();
+    }
     switch (IS(O_DUMMY)) {
     case D_CROUCH:
         h = 2;
@@ -1105,6 +1261,7 @@ void train_controls(u16* io) {
 #endif
         recording = aside = 0;
         spot.held = restoring = kept_life[0] = kept_life[1] = 0;
+        memset(&red, 0, sizeof(red));
         menu_open &= EVENT;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -1355,7 +1512,7 @@ static void menu_draw(void) {
         "GILL", "ALEX", "RYU", "YUN", "DUDLEY", "NECRO", "HUGO", "IBUKI", "ELENA", "ORO", "YANG", "KEN", "SEAN", "URIEN", "AKUMA", "SHIN AKUMA",
         "CHUN-LI", "MAKOTO", "Q", "TWELVE", "REMY",
     };
-    s32 n, y = EVENT ? 24 : 15, pitch = EVENT ? 11 : 8;
+    s32 n, y = EVENT ? 24 : 13, pitch = EVENT ? 11 : 8;
     if (aside) {                        /* out of the way, to see */
         fill(60, 208, 324, 222, 0x101828);
         text("A: OTRO CUADRO   ARRIBA/ABAJO: MENU", 86, 211, WHITE);
@@ -1363,7 +1520,7 @@ static void menu_draw(void) {
     }
     fill(38, EVENT ? 8 : 1, 346, EVENT ? 150 : 223, 0xE0B040);
     fill(39, EVENT ? 9 : 2, 345, EVENT ? 149 : 222, 0x101828);
-    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, EVENT ? 12 : 4, YELLOW);
+    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, EVENT ? 12 : 3, YELLOW);
     for (n = 0; n < ROWS; n++, y += pitch) {
         s32 i = ROW(n);
         u32 rgb = n == cursor ? WHITE : GREY;
@@ -1397,7 +1554,7 @@ static void menu_draw(void) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
     }
-    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 139 : 212, GREY);
+    text("IZQ/DER CAMBIA   A ELIGE   START SIGUE", 78, EVENT ? 139 : 214, GREY);
 }
 
 void train_draw(u32 zoom_x, u32 zoom_y) {
@@ -1416,6 +1573,9 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     }
     if (IS(O_BOXES)) {
         boxes_draw(zoom_x, zoom_y);
+    }
+    if (IS(O_DRILL) && !menu_open) {
+        red_draw();
     }
     if (IS(O_HISTORY)) {
         history_draw(0, 4);

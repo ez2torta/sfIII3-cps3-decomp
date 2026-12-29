@@ -98,6 +98,9 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   over the player select and in a fight. After the winner scene (`event_over`, called by Game03 and Game04) it asks, fights again, or
   goes to the player select. In the fights the arcade's own event mode is on, so nobody is asked to continue. "EXTRAS DE 2ND IMPACT"
   takes those stages and tunes out of the lists. On the bench: `EVENT=1 TRAIN="20:1 22:1"`, options as numbered in `train.c`.
+- "EJERCICIO: PARRY ROJO" judges pad 1's taps against each blow that arrives while it is in guard stun: a red parry, how many
+  pictures early or late, or that the lever went back (which takes the parry away). The window is the one the game gave. A KEN
+  rival left "PARADO" comes close and does his strong rising punch by himself; with others, record the attack.
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
   are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.
