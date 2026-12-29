@@ -101,7 +101,8 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
   are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.
-- The judges of a round that the clock ends are read when 20 seconds are left (`judges[]` in `load.c`).
+- The judges of a tied round (`judges_gate` in `load.c`): the word "JUDGEMENT" and their cards are read with the fight, the
+  rest while the screen is black before they come on, which stays black until it is in. Nothing is read ahead after that.
 - "PAUSA EN PELEA" NO: a press of Start does nothing in a fight, the menu opens when it is held for 2 seconds. "ESCENARIO" AL AZAR
   (event only) draws one at each player select, never the one before; rematches keep it.
 - "VOLVER AL MENU INICIAL" starts the console again. On a TV in 240p the first menu uses the training mode's letters.

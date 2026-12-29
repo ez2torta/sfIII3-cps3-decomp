@@ -26,6 +26,9 @@ typedef struct {
 } SCENE;
 #include "scenes.h"
 #include "extra.h"
+#ifdef TRACE
+#include <stdio.h>
+#endif
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
 static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact, with their music */
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
@@ -134,8 +137,9 @@ static void plan_demo(void) {
 }
 
 static u32 over;         /* the match has been decided */
-static u32 late;         /* the clock of the round is running out */
-static const u16 judges[] = { 1390, 4, 1420, 1, 952, 1, 954, 3, 886, 1, 945, 1, 0 };    /* who decide a round that the clock ends */
+/* The judges of a tied round: their word is on screen during the fight, the rest comes behind a black screen. */
+static const u16 verdict[] = { 1390, 3, 1420, 1, 0 };
+static const u16 judges[] = { 952, 1, 954, 3, 886, 1, 945, 1, 1393, 1, 2198, 1, 3642, 1, 0 };
 
 /* the two of the match, and what the art of one brings */
 static void add_pair(void) {
@@ -227,8 +231,8 @@ static void plan_video(void) {
             video_plan_pages(SCENE_OF(what)->pages, WORTHS - 1);
         }
     }
-    if (late) {
-        video_plan_pages(judges, WORTHS - 1);
+    if (G_No0 == G0_GAME && G_No1 == G1_FIGHT) {
+        video_plan_pages(verdict, WORTHS - 1);
     }
     for (i = 0; i < PLAN && plan[i]; i++) {
         if (IS_STAGE(plan[i] - 1u)) {
@@ -280,15 +284,6 @@ static void plan_make(void) {
         changed |= plan[i] != plan_new[i];
         plan[i] = plan_new[i];
     }
-    {
-        u32 was = late;
-        late = G_No0 == G0_GAME && G_No1 == G1_FIGHT && (late ? Counter_hi <= 20 : Counter_hi > 0 && Counter_hi <= 20);
-        if (late != was && !changed) {
-            budget = 250;
-            rest = 0;
-            plan_video();
-        }
-    }
     if (changed) {
         budget = 250;
         rest = 0;
@@ -315,7 +310,7 @@ static s32 plan_job(u32 least) {
             return 1;
         }
     }
-    if (late && video_pages_ahead(judges, &job)) {
+    if (G_No0 == G0_GAME && G_No1 == G1_FIGHT && video_pages_ahead(verdict, &job)) {
         return 1;
     }
     for (w = WORTHS - 2; w >= least; w--) {
@@ -370,12 +365,37 @@ static u32 gate_needs(void) {
     }
 }
 
+/* Game_Manage_5_5 keeps the screen black for five pictures before the judges come on: they are read there, and it
+ * stays black until they are in. */
+static s32 judges_gate(void) {
+    static u32 done;
+    u32 i, black = G_No0 == G0_GAME && G_No1 == G1_FIGHT && C_No0 == C0_JUDGE && C_No1 == 5 && Cover_Timer <= 3;
+    if (!black || done) {
+        done = black;
+        return 0;
+    }
+    done = 1;
+    load_wait();
+    video_plan_pages(judges, WORTHS - 1);
+    for (i = 0; i < 60 && video_pages_ahead(judges, &job); i++) {
+        busy = 1;
+        lb_start(&job);
+        plat_loading(i);
+        load_wait();
+    }
+    budget = 0;         /* nothing more is read ahead, which would push them out again */
+#ifdef TRACE
+    fprintf(stderr, "JUDGES read %u\n", (unsigned)i);
+#endif
+    return i != 0;
+}
+
 s32 load_gate(void) {
     static u32 was;
     u32 now = G_No0 << 16 | G_No1 << 8 | (G_No0 != G0_GAME && D_No0 == 1 && D_No1 <= 1), needs, i, waited = 0;
     video_fight = G_No0 == G0_GAME && G_No1 == G1_FIGHT ? 1u << 31 | 1 << group_of(My_char[0]) | 1 << group_of(My_char[1]) : 0;
     if (now == was) {
-        return 0;
+        return judges_gate();
     }
     if (G_No0 == G0_GAME && (G_No1 == G1_NEXT_CPU || G_No1 == G1_AFTER_BONUS || G_No1 == G1_NEXT_Q)) {
         hold = hw_frame + 45;           /* the last scene's tune still sounds: the next one would take its samples */

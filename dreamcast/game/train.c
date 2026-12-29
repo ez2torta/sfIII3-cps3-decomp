@@ -752,7 +752,7 @@ static void situation_restore(void) {
     restoring = bg_w.bgw[1].wxy[0].disp.pos == spot.camera ? 0 : restoring - 1;
 #ifdef TRACE
     if (!restoring) {
-        fprintf(stderr, "SITUATION loaded: camera %d/%d x %d/%d %d/%d\n", bg_w.bgw[1].wxy[0].disp.pos, spot.camera,
+        fprintf(stderr, "SITUATION loaded: stun %d %d picture %d camera %d/%d x %d/%d %d/%d\n", (int)piyori_type[0].now.timer, (int)piyori_type[1].now.timer, (int)hw_frame, bg_w.bgw[1].wxy[0].disp.pos, spot.camera,
                 plw[0].wu.xyz[0].disp.pos, spot.x[0], plw[1].wu.xyz[0].disp.pos, spot.x[1]);
     }
 #endif
@@ -810,7 +810,7 @@ static void menu_frame(u32 down) {
         case O_SAVE:
             situation_save();
 #ifdef TRACE
-            fprintf(stderr, "SITUATION saved: camera %d life %d %d x %d %d\n", spot.camera, spot.life[0], spot.life[1], spot.x[0], spot.x[1]);
+            fprintf(stderr, "SITUATION saved: camera %d life %d %d x %d %d stun %d %d\n", spot.camera, spot.life[0], spot.life[1], spot.x[0], spot.x[1], (int)spot.stun[0], (int)spot.stun[1]);
 #endif
             return;
         case O_LOAD:
