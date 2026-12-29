@@ -627,6 +627,7 @@ enum { R_NONE, R_RED, R_EARLY, R_LATE, R_GUARD, R_PLAIN, R_HIT, R_BACK };
 static struct {
     s32 top[2];                 /* what the game gave the window that was opened last */
     s32 blow;                   /* pictures since the last one that arrived */
+    s32 first;                  /* one has just been guarded that was not to be parried */
     s32 flag[2], ago[2];        /* the windows of forward and down, and the pictures since each was opened */
     s32 guarding, stop, waited; /* before the blow is looked at; pictures since a guarded one without a tap */
     s32 result, by, row, best, since;   /* since it was said */
@@ -693,6 +694,7 @@ static void red_watch(s32 after) {
             return;
         }
         if (rno != PLAYER_DAMAGE || !red.guarding) {
+            red.first = rno == PLAYER_DAMAGE && n >= 4 && n <= 7;
             return;             /* the first blow is to be guarded */
         }
         if (!tapped) {                  /* what was said of a try stands through the rest of the string */
@@ -891,6 +893,16 @@ static void situation_save(void) {
     }
 }
 
+static void situation_load(void) {
+    if (spot.held) {
+        restoring = RESTORE_TIME;
+        kept_life[0] = spot.life[0];
+        kept_life[1] = spot.life[1];
+        playing = -1;                   /* the recording begins again */
+        menu_open = 0;
+    }
+}
+
 static void situation_restore(void) {
     s32 p;
     if (plw[0].wu.routine_no[1] != PLAYER_NORMAL || plw[1].wu.routine_no[1] != PLAYER_NORMAL) {
@@ -970,13 +982,7 @@ static void menu_frame(u32 down) {
 #endif
             return;
         case O_LOAD:
-            if (spot.held) {
-                restoring = RESTORE_TIME;
-                kept_life[0] = spot.life[0];
-                kept_life[1] = spot.life[1];
-                playing = -1;                   /* the recording begins again */
-                menu_open = 0;
-            }
+            situation_load();
             return;
         case O_SELECT:
             if (G_No1 == G1_FIGHT) {
@@ -1446,6 +1452,160 @@ static void history_draw(s32 p, s32 left) {
 }
 
 #define METER_Y 180
+/* ---- the test of what is new, "lo nuevo" in the menu's "Peleas solas": pad presses, as a person would give them, through the
+ * training mode, again and again. Each stage of 2nd Impact with its music, walked from end to end with super arts; the red parry
+ * drill with taps at several distances; a situation saved and loaded; and a clock run out with equal life, for the judges. */
+#define SHOW_DRILL EXTRA_STAGES
+#define SHOW_SAVE (EXTRA_STAGES + 1)
+#define SHOW_JUDGES (EXTRA_STAGES + 2)
+#define SHOW_PARTS (EXTRA_STAGES + 3)
+extern s32 tour_mode, tour_match;
+static struct { s32 part, t, fighting, fresh, tap, tries, gone; } show;
+
+const char* show_name(void) {
+    if (show.part == SHOW_DRILL) {
+        return "PARRY ROJO";
+    }
+    if (show.part == SHOW_SAVE) {
+        return "GUARDAR Y CARGAR";
+    }
+    if (show.part == SHOW_JUDGES) {
+        return "JUEZAS";
+    }
+#if EXTRA_STAGES
+    return extras[show.part].name;
+#else
+    return "";
+#endif
+}
+
+static void show_part(s32 part) {
+    show.part = part % SHOW_PARTS;
+    show.t = show.tries = show.tap = 0;
+    tour_match = show.part;             /* the meter carries it */
+#ifdef TRACE
+    fprintf(stderr, "SHOW %d %s picture %d\n", (int)show.part, show_name(), (int)hw_frame);
+#endif
+}
+
+/* two quarter turns towards the other one and a punch */
+static u32 show_super(s32 t, u32 toward) {
+    static const u8 frames = 3;
+    s32 n = t / frames;
+    if (n >= 7) {
+        return 0;
+    }
+    return n == 6 ? toward | PAD_LP : n % 3 == 0 ? 2 : n % 3 == 1 ? 2 | toward : toward;
+}
+
+void show_frame(u16* io) {
+    u32 p[2] = { 0, 0 };
+    s32 i, t;
+    if (tour_mode != 4) {
+        return;
+    }
+    IS(O_STAGE) = show.part < SHOW_DRILL ? STAGES + 1 + show.part : 0;
+    IS(O_SECOND) = 1;
+    IS(O_MUSIC) = 0;
+    IS(O_DRILL) = show.part == SHOW_DRILL;
+    IS(O_DUMMY) = D_STAND;
+    if (G_No0 == G0_GAME && G_No1 == G1_SELECT) {
+        My_char[0] = show.part < SHOW_DRILL ? 2 + show.part * 2 : 2;
+        My_char[1] = show.part < SHOW_DRILL ? 3 + show.part * 2 : KEN;
+        p[0] = hw_frame % 40 < 4 ? PAD_LP : 0;
+        show.fighting = 0;
+        show.fresh = 1;
+    } else if (G_No0 == G0_GAME && G_No1 == G1_FIGHT && Allow_a_battle_f && !menu_open) {
+        if (!show.fighting) {
+            show.fighting = 1;
+            show.t = 0;
+            if (show.part == SHOW_JUDGES && show.gone) {        /* the rematch after them: from the beginning */
+                train_on = 1;
+                Game_setting.Event = 0;
+                show.gone = 0;
+                show_part(0);
+                to_select();
+            }
+        }
+        t = ++show.t;
+        if (show.part < SHOW_DRILL) {
+            u32 way = t > 60 && t < 420 ? 4 : t > 520 && t < 960 ? 8 : 0;
+            p[0] = p[1] = way;
+            if (t >= 420 && t < 520) {
+                p[0] = show_super(t - 420, 8);
+            }
+            if (t >= 960 && t < 1100) {
+                p[1] = show_super(t - 960, 4);
+            }
+            if (t > 1200) {
+                show_part(show.part + 1);
+                to_select();
+            }
+        } else if (show.part == SHOW_DRILL) {
+            /* pictures from the first blow to the forward tap: a red one, early, too late, and one that goes back */
+            static const s8 at[8] = { 9, 9, 8, 6, 10, 12, 9, 9 };
+            if (red.first) {
+                red.first = 0;
+                show.tap = 1;
+            }
+            p[0] = 4;                   /* guard */
+            if (show.tap) {
+                s32 when = at[show.tries % 8];
+                s32 n = show.tap++;
+                if (n >= when - 1 && n < when + 16) {
+                    p[0] = n >= when && n < when + 2 ? 8 : show.tries % 8 == 7 && n >= when + 2 ? 4 : 0;
+                }
+                if (n > 60) {
+                    show.tap = 0;
+                    show.tries++;
+                }
+            }
+            if (show.tries >= 8 || t > 1800) {
+                show_part(SHOW_SAVE);
+            }
+        } else if (show.part == SHOW_SAVE) {
+            if (t == 30) {
+                places(bg_w.bgw[1].pos_x_work - 0x28, bg_w.bgw[1].pos_x_work + 0x28);
+            }
+            if (t == 60 || t == 110) {
+                p[0] = PAD_HP;
+            }
+            if (t == 220) {
+                situation_save();
+            }
+            if ((t > 260 && t < 500) || (t > 660 && t < 860)) {
+                p[0] = t > 660 ? 4 : 8;
+            }
+            if (t == 520 || t == 880) {
+                situation_load();
+            }
+            if (t > 1100) {
+                show_part(SHOW_JUDGES);
+                show.t = 0;
+            }
+        } else if (t == 60) {           /* nobody hits any more and the clock runs out */
+            train_on = TRAIN_EVENT;
+            IS(O_AFTER) = A_AGAIN;
+            IS(O_FOE) = 0;
+            IS(O_PAUSE) = 1;
+            Counter_hi = 3;
+            plw[0].wu.vital_new = plw[1].wu.vital_new = 160;
+        }
+    } else {
+        if (show.fighting && show.part == SHOW_JUDGES && train_on == TRAIN_EVENT && G_No1 != G1_FIGHT) {
+            show.gone = 1;
+        }
+        if (G_No1 != G1_FIGHT) {
+            show.fighting = 0;
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        p[i] &= 0x77F;
+    }
+    io[0] = ~0u;
+    pads_give(io, p);
+}
+
 static void meter_draw(void) {
     s32 p, i, n = cells_used < 0 ? -cells_used : cells_used, x = (384 - CELLS * 5) / 2;
     if (n) {
@@ -1570,6 +1730,9 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     }
     if (!train_on || !fighting()) {
         return;
+    }
+    if (tour_mode == 4) {
+        text(show_name(), 192 - (s32)strlen(show_name()) * 3, 60, YELLOW);
     }
     if (IS(O_BOXES)) {
         boxes_draw(zoom_x, zoom_y);

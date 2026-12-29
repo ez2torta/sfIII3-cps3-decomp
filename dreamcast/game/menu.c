@@ -50,7 +50,7 @@ static const char* const event[] = { "como el arcade", "no", "si" };
 
 static const char* const modes[] = { "arcade", "ENTRENAMIENTO", "EVENTO ESPECIAL" };     /* nor this */
 static u8 tour;                 /* not kept on the card: it is for once */
-static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)" };
+static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)", "lo nuevo (5 min)" };
 
 enum { TITLE, BYTE, MOVE, GAME, SAVE, RESET, START };
 typedef struct {
@@ -74,7 +74,7 @@ static const ITEM items[] = {
     { MOVE, 32, "Mover horizontal", &setup.move_x },
     { MOVE, 16, "Mover vertical", &setup.move_y },
     { TITLE, 0, "-- Pruebas de velocidad --" },
-    { BYTE, 4, "Peleas solas", &tour, tours },
+    { BYTE, 5, "Peleas solas", &tour, tours },
     { BYTE, 2, "Lineas por HDMI/VGA", &setup.all_lines, lines_by },
     { BYTE, 2, "Fondos", &setup.whole_tiles, backgrounds },
     { BYTE, 2, "Personajes", &setup.old_packing, fighters },

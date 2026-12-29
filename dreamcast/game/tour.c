@@ -7,9 +7,10 @@
  */
 #include "structs.h"
 #include "work.h"
+#include "train.h"
 #include "hw.h"
 
-s32 tour_mode;                  /* 0: no; 1: the largest pairs; 2: every fighter on both sides; 3: every pair */
+s32 tour_mode;                  /* 0: no; 1: the largest pairs; 2: every fighter on both sides; 3: every pair; 4: what is new (train.c) */
 s32 tour_match;                 /* from 0 on */
 
 #define WHO 19
@@ -54,6 +55,11 @@ static s32 tour_art(s32 n, s32 p) {
 void tour_name(char* s) {
     s32 a, b, n = tour_match + 1;
     const char* t;
+    if (tour_mode == 4) {
+        for (t = show_name(); *t;) *s++ = *t++;
+        *s = 0;
+        return;
+    }
     tour_pair(tour_match, &a, &b);
     *s++ = '0' + n / 100 % 10;
     *s++ = '0' + n / 10 % 10;

@@ -70,6 +70,9 @@ The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all t
 The menu draws 640 pixels across unless told to draw 1280: on the console, `../tools/pvrbench.c` (about 1000 tiles) took
 13 ms a picture at 640 and 24 ms at 1280. 16 bit textures in place of VQ gained 1 ms or less, and the opaque list 1 to 2.
 
+"Peleas solas: lo nuevo" (or `TOUR=4`) is a test of what is not a match, in `train.c` (`show_frame`): the stages of 2nd Impact,
+the red parry drill, save and load, and a tied round for the judges, round and round, about five minutes each time.
+
 `tour.c` plays by itself (menu: "Peleas solas"; `TOUR=1` to 3 at build time, or in the environment of the PC bench with
 `FROM=n`): the six heaviest pairs, a pair for each fighter, or all 171, each on both sides, with super arts and a K.O. at the
 end. Match n is always the same match. The meter (`PERF=1`) shows its name and puts its number in the byte of the wait.

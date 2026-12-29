@@ -493,6 +493,11 @@ void plat_frame(void) {
     if (force_hands_off) {
         p1 = p2 = sys = kicks = 0;
     }
+    if (tour_mode == 4) {
+        show_frame((u16*)hw_io_reg);
+        train_controls((u16*)hw_io_reg);
+        return;
+    }
     if (tour_mode) {
         tour_frame((u16*)hw_io_reg);
         return;
@@ -571,6 +576,9 @@ int main(int argc, char** argv) {
     spares = getenv("SPARES") ? atoi(getenv("SPARES")) : GFX_SPARE;        /* 64: as with 480 lines */
     if (getenv("TOUR")) {                /* and FROM=n: from that match on */
         tour_begin(atoi(getenv("TOUR")));
+        if (tour_mode == 4) {
+            train_begin(1);
+        }
         tour_match = getenv("FROM") ? atoi(getenv("FROM")) : 0;
         tour_arts = getenv("ARTS") ? atoi(getenv("ARTS")) : 0;
     }

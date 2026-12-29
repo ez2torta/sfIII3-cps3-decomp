@@ -300,7 +300,7 @@ static void settings(void) {
 #ifdef TRAIN
     menu_train = TRAIN;
 #endif
-    train_begin(menu_tour ? 0 : menu_train);
+    train_begin(menu_tour == 4 ? 1 : menu_tour ? 0 : menu_train);
     strips_off = setup.whole_tiles;
     if (setup.old_packing) {
         packed_budget = 0;
@@ -1451,7 +1451,10 @@ void plat_controls(void) {
     s32 early = asked < vblank && vblank - asked < 3000;
     while ((!early || maple_state.dma_cntr == asked_count) && maple_state.dma_in_progress && timer_us_gettime64() - vblank < 2000) {
     }
-    if (tour_mode) {
+    if (tour_mode == 4) {
+        show_frame((u16*)hw_io_reg);
+        train_controls((u16*)hw_io_reg);
+    } else if (tour_mode) {
         tour_frame((u16*)hw_io_reg);
     } else {
         read_controls((u16*)hw_io_reg);

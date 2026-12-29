@@ -18,6 +18,9 @@ void train_draw(u32 zoom_x, u32 zoom_y);        /* over the picture, just before
 /* what the game calls, by prep.py */
 void train_hits(s32 after);             /* before and after the hits of a frame are looked for */
 
+void show_frame(u16* io);               /* "lo nuevo": writes the switches that train_controls reads next */
+const char* show_name(void);            /* the part of it that is on */
+
 /* the letters: 8x8 dots of 0 (see through), 1 (the colour) or 2 (black). 1 to 9: the directions, as on a number pad */
 #define TRAIN_GLYPHS 96
 void train_glyph(u32 c, u8* dots);
