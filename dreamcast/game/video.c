@@ -258,7 +258,7 @@ u32 video_fight;                        /* load.c: two are fighting: a bit for t
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static u32 stages_on;                   /* a bit for each stage, for the title, for the menus, for Q's art, for the two bonus stages and for Gill */
+static unsigned long long stages_on;    /* a bit for each stage (33 with those of 2nd Impact), for the title, for the menus, for Q's art, for the two bonus stages and for Gill */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)
@@ -273,7 +273,7 @@ void packed_changed(void) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
     }
-    for (g = 0; g < 27; g++) {
+    for (g = 0; g < sizeof(packed_size) / sizeof(packed_size[0]) - PACKED_STAGE; g++) {
         if (stages_on >> g & 1 && g != 21 && g != 22) {
             packed_groups[n++] = PACKED_STAGE + g;
         }
@@ -462,7 +462,7 @@ static const u16* stage_pages(u32 stage, const u16* raw) {
 void video_plan_stage(u32 stage, const u16* raw) {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (!(stages_on >> stage & 1) && packed_budget && packed_used + unpacked_used + packed_size[PACKED_STAGE + stage] <= stage_budget + spares - GFX_SPARE_LEAST) {
-        stages_on |= 1 << stage;
+        stages_on |= 1ULL << stage;
         packed_used += packed_size[PACKED_STAGE + stage];
         packed_changed();
     }
