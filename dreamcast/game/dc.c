@@ -325,6 +325,7 @@ static u32 quads_room, quads_sent, quads_cut, stuck;
 static u32 over;                /* quads of the training mode so far in this picture */
 
 static void render_watch(void);
+static void blank_note(uint32_t code, void* data);
 static void letters_load(void);
 static void picture_init(void) {
     static pvr_init_params_t params = {
@@ -339,6 +340,7 @@ static void picture_init(void) {
     quads_room = params.vertex_buf_size / 80;
     pvr_init(&params);
     render_watch();
+    vblank_handler_add(blank_note, 0);
     pvr_set_pal_format(PVR_PAL_ARGB1555);
     for (i = 0; i < 256; i++) {
         s32 x = 0, y = 0;
@@ -1367,6 +1369,27 @@ static void render_watch(void) {
     render_old = asic_evt_set_handler(ASIC_EVT_PVR_RENDERDONE_TSP, render_done, NULL);
 }
 
+/* When the last blank was. A frame that begins late cannot tell by looking at the clock, and to count one period for
+ * each did not do: on a TV at 240p a period is not the 16683 us of the other signals, and a game that stays one blank
+ * behind, as it does while the PowerVR sets its pace, ran ahead of the blanks. It took itself to have all the time in
+ * the world, and the next picture with much to prepare, as when a super art begins, ran over. */
+static volatile uint64_t blank_at;
+
+static void blank_note(uint32_t code, void* data) {
+    (void)code;
+    (void)data;
+    blank_at = timer_us_gettime64();
+}
+
+/* two halves, and the interrupt may come between them */
+static uint64_t blank_last(void) {
+    uint64_t at;
+    do {
+        at = blank_at;
+    } while (at != blank_at);
+    return at;
+}
+
 static void lag_time(void) {
 #ifdef PERF
     static u32 before;
@@ -1438,8 +1461,8 @@ void plat_vblank_wait(void) {
         last = pvr_get_vbl_count();
         late = 0;
     }
-    /* a frame that begins late has its blank behind it, one period after the last */
-    vblank = late ? vblank + 16683 : timer_us_gettime64();
+    /* the blank that this frame is counted from: the last one, or one before if the game is further behind */
+    vblank = blank_last() - ((u32)pvr_get_vbl_count() - last) * 16683ULL;
     frame_late = late;
     gpu_time();
 }
