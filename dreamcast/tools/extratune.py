@@ -14,7 +14,7 @@ BLOCK = 0x4000                      # train.c has room for this
 
 def walk(d, start, starts):
     """Every place of a track that is read: the positions of the bank numbers, and the (bank, program) of the notes"""
-    todo, seen, banks, programs = [(start, None, 0, True)], set(), set(), set()
+    todo, seen, banks, programs = [(start, 0, 0, True)], set(), set(), set()      # bank 0: see below
     end = start
     while todo:
         p, bank, prog, delta = todo.pop()
@@ -27,7 +27,6 @@ def walk(d, start, starts):
             ev = d[p]
             p += 1
             if ev < 0xC0:
-                assert bank is not None, "a note before any bank"
                 programs.add((bank, prog))
                 p += 1
                 while d[p] & 0x80:
@@ -84,6 +83,8 @@ class Tunes:
         s = SEQ + struct.unpack_from(">I", d, SEQ + 4 + 4 * code)[0]
         assert d[s] == 0, "not music"
         starts = {i: s + t for i, t in enumerate(struct.unpack_from(">16H", d, s + 1)) if t}
+        # a track may play without choosing a bank: the voice keeps the one of the tune before, and in the tunes of the stages
+        # that is always 0. train.c leaves every voice there when one of these begins
         banks, programs, end = set(), set(), s
         for t in starts.values():
             b, g, e = walk(d, t, starts)

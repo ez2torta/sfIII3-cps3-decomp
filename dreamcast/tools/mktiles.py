@@ -39,7 +39,8 @@ gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
 
 
 # the stages of 2nd Impact to bring: its number, the name in the menu, and whose stage the rest of the game takes it for (the music)
-SECOND_IMPACT = ((12, "SAN FRANCISCO", "PL_KEN"), (3, "HONG KONG", "PL_YUN"), (4, "LONDRES", "PL_DUDLEY"), (11, "PALACIO ROJO", "PL_YUN"))
+SECOND_IMPACT = ((12, "SAN FRANCISCO", "PL_KEN"), (3, "HONG KONG", "PL_YUN"), (4, "LONDRES", "PL_DUDLEY"), (11, "PALACIO ROJO", "PL_YUN"),
+                 (2, "AGUAS TERMALES", "PL_RYU"), (6, "BARCO PIRATA", "PL_ELENA"))
 
 
 def second_impact(path, page):
@@ -83,6 +84,8 @@ def second_impact(path, page):
             gfx.rom = whole
             speeds = read(">4i", 0x162118 + 32 * n)
             limits = [read(">6h", 0x162B78 + 48 * n + 12 * k) for k in (0, 1)]
+            # the hot springs have their four sides around 0, the others around the middle of the map, as the camera here
+            limits = [[v + 512 for v in row[:4]] + list(row[4:]) if row[0] < 0 else list(row) for row in limits]
             cells = read(">8192H", read(">I", 0x162680 + 4 * n)[0] - 0x6000000 + 1024)      # the first cell is blank
             attrs = sorted(set(cells[1::2]))
             assert len(attrs) <= 32 and max(cells[::2]) < 4096

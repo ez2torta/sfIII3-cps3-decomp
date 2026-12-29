@@ -106,6 +106,9 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   the colours, map and graphics of each, and writes `extra.h`. They are background 18 of the game's tables, which no stage uses, with
   the original's speeds and camera limits; the rest of the game takes them for a stage of its own. Nothing in
   them moves by itself yet, so what an object covered may show (the cut table of Hong Kong). A stage may have 32 attributes in its map.
+- Six of them: San Francisco, Hong Kong, London, the red palace, the hot springs and the pirate ship (`SECOND_IMPACT` in
+  `mktiles.py`; only stages of two layers). The hot springs keep their camera limits around 0, not 512: 512 is added. A track of
+  their tune chooses no bank and takes the one left by the tune before, always 0 there: `extra_sequence` sets it.
 - **Their music** is 2nd Impact's, played by the third game's own driver, which has the same tables of volume and pitch and reads the same
   sequences. `../tools/extratune.py` makes a block of each tune (its instruments and its sequence), in the second page of the
   stage; `train.c` copies it to memory and gives it when the game asks for the stage's music. The samples come after the stages in

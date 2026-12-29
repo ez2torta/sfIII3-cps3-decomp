@@ -167,6 +167,9 @@ const u8* extra_sequence(u32 code) {
     const u16* at = (const u16*)tune;
     u32 i;
     bgm_stop();                 /* it may be the one that sounds */
+    for (i = 0; i < 16; i++) {          /* a track may not choose its bank: its first (see extratune.py) */
+        bgm_voice[i].instrument_bank = FIRST_BANK;
+    }
     memcpy(tune, video_page(extras[code - CODE].page + 1), sizeof(tune));
     for (i = 0; i < 4; i++) {
         banks[FIRST_BANK + i] = tune + at[i];
