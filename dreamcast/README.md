@@ -87,6 +87,10 @@ El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú:
 - **Posición:** volver al centro, ir a la esquina, guardar y cargar la situación.
 - **Ejercicio de parry rojo:** dice si salió, o por cuántas imágenes fue temprano o tarde. Con KEN de rival "PARADO", él
   ataca solo; con otros, graba su ataque.
+- **Momento 37:** el parry del Evo 2004. Al elegirlo, el juego te lleva a la selección con KEN (SA III) contra CHUN-LI
+  (SA II); confirma con un golpe cada vez. Ella se acerca, espera un rato que no se puede adivinar y lanza la súper: hay que
+  hacer parry a cada golpe (15 desde lejos, 17 de cerca; el último se puede hacer saltando) y después castigar. Cuenta los
+  parries y los intentos completos seguidos.
 - **Otros:** avanzar un cuadro, escenario, música, extras de 2nd Impact.
 
 Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo que cada peleador estaba haciendo.

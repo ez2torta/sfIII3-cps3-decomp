@@ -106,6 +106,11 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - "EJERCICIO: PARRY ROJO" judges pad 1's taps against each blow that arrives while it is in guard stun: a red parry, how many
   pictures early or late, or that the lever went back (which takes the parry away). The window is the one the game gave. A KEN
   rival left "PARADO" comes close and does his strong rising punch by himself; with others, record the attack.
+- "EJERCICIO: MOMENTO 37": pad 1 is KEN and CHUN-LI does her second super art by pad presses, after a wait drawn each time, from
+  no farther than `M37_REACH`. A parry is counted when a blow arrives and KEN is in a parry state; any hit or guard fails the
+  try. Complete: `M37_WHOLE` (15) without one. The other dummy options do not apply; both gauges are kept full. The life is not
+  left at a pixel, as in the match it is named after: a guarded blow would end the round. At the select the cursors, fighters
+  and super arts are given (`m37_give`), and other fighters in a fight are sent there.
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
   are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.

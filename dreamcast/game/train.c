@@ -28,6 +28,7 @@ enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
 enum { P_NO, P_ALL, P_CHANCE, P_RED };
+enum { X_NONE, X_RED, X_M37 };           /* the drills */
 
 static const char* const no_yes[] = { "NO", "SI", 0 };
 static const char* const boxes_of[] = { "NO", "GOLPES", "TODAS", 0 };
@@ -35,7 +36,7 @@ static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
 static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
 static const char* const guard_of[] = { "NO", "SIEMPRE", "TRAS EL PRIMER GOLPE", "AL AZAR", 0 };
 static const char* const parry_of[] = { "NO", "SIEMPRE", "AL AZAR", "ROJO: BLOQUEA Y PARRY", 0 };
-static const char* const drill_of[] = { "NO", "PARRY ROJO", 0 };
+static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", 0 };
 static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
@@ -575,7 +576,7 @@ static void dummy_defend(void) {
     } else if (was_hit) {
         was_hit--;
     }
-    if (!a || IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD) {
+    if (!a || IS(O_DRILL) == X_M37 || IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD) {
         return;
     }
     if (a->attack_num != luck_of) {
@@ -765,6 +766,138 @@ static void red_draw(void) {
     }
 }
 
+/* ---- Moment 37: CHUN-LI's second super art against KEN. She walks into reach, waits a while that cannot be guessed, and does it;
+ * one is to parry every blow of it */
+#define CHUN 16
+#define M37_REACH 112
+#define M37_WHOLE 15            /* her blows from the edge of that reach; 17 from close */
+enum { K_WAIT, K_DOES, K_AFTER };
+static struct {
+    s32 state, t, pause;
+    s32 stop, parries, failed;  /* of this try; failed: the blow that got through */
+    s32 done, best;             /* how many in a row, and the most parries */
+} m37;
+
+static s32 m37_pair(void) {
+    return My_char[0] == KEN && My_char[1] == CHUN && Super_Arts[0] == 2 && Super_Arts[1] == 1;
+}
+
+/* at the select: the cursors on the two, as the portraits follow them, and their super arts */
+static void m37_give(void) {
+    static const u8 who[2] = { KEN, CHUN }, art[2] = { 2, 1 };
+    s32 p, x, y;
+    for (p = 0; p < 2; p++) {
+        for (y = 0; y < 3; y++) {
+            for (x = 0; x < 7; x++) {
+                if (ID_of_Face[y][x] == who[p] && !Sel_PL_Complete[p]) {
+                    Cursor_X[p] = x;
+                    Cursor_Y[p] = y;
+                }
+            }
+        }
+        My_char[p] = who[p];
+        Super_Arts[p] = Arts_Y[p] = art[p];
+    }
+}
+
+static void m37_watch(s32 after) {
+    PLW* w = &plw[0];
+    s32 n = w->wu.routine_no[2], rno = w->wu.routine_no[1];
+    if (!after) {
+        m37.stop = w->wu.dm_stop;
+        return;
+    }
+    if (m37.state != K_DOES || m37.failed) {
+        return;
+    }
+    if (rno == PLAYER_DAMAGE) {         /* hit or guarded */
+        m37.failed = m37.parries + 1;
+        m37.done = 0;
+    } else if (w->wu.dm_stop != 0 && w->wu.dm_stop != m37.stop && n >= 31 && n <= 35) {
+        m37.parries++;
+        m37.best = m37.parries > m37.best ? m37.parries : m37.best;
+    } else {
+        return;
+    }
+#ifdef TRACE
+    fprintf(stderr, "M37 parries %d failed %d state %d height %d picture %d\n", (int)m37.parries, (int)m37.failed, (int)n, (int)w->wu.xyz[1].disp.pos, (int)hw_frame);
+#endif
+}
+
+static void m37_begin(s32 state) {
+    m37.state = state;
+    m37.t = 0;
+}
+
+static u32 m37_hands(void) {
+    s32 far = plw[1].wu.xyz[0].disp.pos - plw[0].wu.xyz[0].disp.pos;
+    u32 toward = far > 0 ? 4 : 8;
+    s32 free = plw[1].wu.routine_no[1] == PLAYER_NORMAL && track[0].free && track[1].free;
+    far = far > 0 ? far : -far;
+    m37.t++;
+    if (m37.state == K_WAIT) {
+        if (!free) {
+            m37.t = 0;
+            return 0;
+        }
+        if (far > M37_REACH) {
+            m37.t = 0;
+            return toward;
+        }
+        if (m37.t == 1) {
+            m37.pause = 80 + chance(120);       /* to get the lever back, and then some */
+        }
+        if (m37.t >= m37.pause) {
+            m37.parries = m37.failed = 0;
+            m37_begin(K_DOES);
+        }
+        return 0;
+    }
+    if (m37.state == K_DOES) {
+        s32 n = m37.t / 3;
+        if (n < 7) {                    /* two quarter turns and a kick */
+            return n == 6 ? toward | PAD_LK : n % 3 == 0 ? 2 : n % 3 == 1 ? 2 | toward : toward;
+        }
+        if ((m37.t > 60 && plw[1].wu.routine_no[1] == PLAYER_NORMAL && track[1].free) || m37.t > 600) {
+            if (!m37.failed && m37.parries >= M37_WHOLE) {
+                m37.done++;
+            } else if (!m37.failed) {
+                m37.done = 0;           /* walked or jumped out of it */
+            }
+#ifdef TRACE
+            fprintf(stderr, "M37 over: parries %d failed %d done %d\n", (int)m37.parries, (int)m37.failed, (int)m37.done);
+#endif
+            m37_begin(K_AFTER);
+        }
+        return 0;
+    }
+    if (m37.t > 150 && free) {          /* time to strike back */
+        m37_begin(K_WAIT);
+    }
+    return 0;
+}
+
+static void m37_draw(void) {
+    s32 x;
+    if (!m37_pair()) {
+        text("SIGUE PARA ELEGIR: KEN CONTRA CHUN-LI", 82, 38, 0xFFFFFF);
+        return;
+    }
+    if (m37.failed) {
+        number(m37.failed, text("FALLASTE EN EL GOLPE ", 124, 38, 0xFF7060), 38, 0xFF7060, 0);
+    } else if (m37.state == K_WAIT) {
+        text("MOMENTO 37: ESPERA LA SUPER", 111, 38, 0xFFFFFF);
+    } else if (m37.state == K_AFTER && m37.parries >= M37_WHOLE) {
+        text("COMPLETO! AHORA CASTIGA", 122, 38, 0x60FF60);
+    } else if (m37.state == K_AFTER && !m37.parries) {
+        text("NO TE ALCANZO", 153, 38, 0xB0B0B0);
+    } else {
+        number(m37.parries, text("PARRIES ", 164, 38, 0x60FF60), 38, 0x60FF60, 0);
+    }
+    x = number(m37.done, text("SEGUIDOS ", 130, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    number(m37.best, text("  MAX PARRIES ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+}
+
 void train_hits(s32 after) {
     s32 p;
     if (EVENT) {
@@ -776,8 +909,11 @@ void train_hits(s32 after) {
     if (!fighting() || EXE_flag || Game_pause) {
         return;
     }
-    if (IS(O_DRILL) && !recording) {
+    if (IS(O_DRILL) == X_RED && !recording) {
         red_watch(after);
+    }
+    if (IS(O_DRILL) == X_M37 && !recording) {
+        m37_watch(after);
     }
     if (after) {
         dummy_restore();
@@ -823,7 +959,7 @@ static void keep_filled(void) {
         } else {
             hurt[p].quiet = 0;
         }
-        if (IS(O_ART) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
+        if ((IS(O_ART) || IS(O_DRILL) == X_M37) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
             sa->store = sa->store_max;
             if (sa->gauge_type == SA_GAUGE_TIMER) {
                 sa->gauge.s.h = sa->gauge_len;
@@ -838,7 +974,10 @@ static void keep_filled(void) {
 static u32 dummy_hands(u32 pad2) {
     PLW* d = &plw[1];
     u32 h = 0;
-    if (IS(O_DRILL) && IS(O_DUMMY) == D_STAND && My_char[1] == KEN) {
+    if (IS(O_DRILL) == X_M37 && m37_pair()) {
+        return m37_hands();
+    }
+    if (IS(O_DRILL) == X_RED && IS(O_DUMMY) == D_STAND && My_char[1] == KEN) {
         return red_hands();
     }
     switch (IS(O_DUMMY)) {
@@ -1206,7 +1345,11 @@ void train_controls(u16* io) {
                 pads_give(io, p);
                 return;
             }
-            plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording;
+            if (IS(O_DRILL) == X_M37 && !m37_pair()) {
+                to_select();
+                return;
+            }
+            plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording || IS(O_DRILL) == X_M37;
             keep_filled();
             if (restoring) {
                 situation_restore();
@@ -1250,6 +1393,9 @@ void train_controls(u16* io) {
             }
             Battle_Round[0] = Battle_Round[1] = IS(O_ROUNDS);
         }
+        if (!EVENT && IS(O_DRILL) == X_M37) {
+            m37_give();
+        }
         p[whose] = wait ? 0 : raw[0] & ~PAD_START;
         p[1] |= wait && EVENT ? 0 : raw[1] & ~PAD_START;
         Select_Timer = 48;
@@ -1268,6 +1414,7 @@ void train_controls(u16* io) {
         recording = aside = 0;
         spot.held = restoring = kept_life[0] = kept_life[1] = 0;
         memset(&red, 0, sizeof(red));
+        memset(&m37, 0, sizeof(m37));
         menu_open &= EVENT;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -1507,7 +1654,7 @@ void show_frame(u16* io) {
     IS(O_STAGE) = show.part < SHOW_DRILL ? STAGES + 1 + show.part : 0;
     IS(O_SECOND) = 1;
     IS(O_MUSIC) = 0;
-    IS(O_DRILL) = show.part == SHOW_DRILL;
+    IS(O_DRILL) = show.part == SHOW_DRILL ? X_RED : X_NONE;
     IS(O_DUMMY) = D_STAND;
     if (G_No0 == G0_GAME && G_No1 == G1_SELECT) {
         My_char[0] = show.part < SHOW_DRILL ? 2 + show.part * 2 : 2;
@@ -1737,7 +1884,10 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     if (IS(O_BOXES)) {
         boxes_draw(zoom_x, zoom_y);
     }
-    if (IS(O_DRILL) && !menu_open) {
+    if (IS(O_DRILL) == X_M37 && !menu_open) {
+        m37_draw();
+    }
+    if (IS(O_DRILL) == X_RED && !menu_open) {
         red_draw();
     }
     if (IS(O_HISTORY)) {
