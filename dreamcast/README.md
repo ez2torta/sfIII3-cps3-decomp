@@ -20,6 +20,7 @@ Necesitas:
 | `sfiii3.zip` | gráficos | obligatorio |
 | `sfiii3nr1.zip` | programa y sonido | obligatorio |
 | `sfiii2.zip` | escenarios y música de 2nd Impact | opcional |
+| `sfiii.zip` | escenarios de New Generation | opcional |
 
 Desde la raíz:
 
@@ -37,7 +38,7 @@ Los discos quedan en `build/dreamcast/discos/` como `.cdi` (para grabar o emular
 | `sf3-medidor` | muestra tiempos y atrasos en una franja al pie |
 | `sf3-diagnostico` | comprueba sus propias copias y muestra contadores; para buscar fallas |
 
-Si agregas `sfiii2.zip` después de haber compilado, corre `dreamcast/build.sh limpiar` y compila de nuevo.
+Si agregas `sfiii2.zip` o `sfiii.zip` después de haber compilado, corre `dreamcast/build.sh limpiar` y compila de nuevo.
 
 ## Menú inicial
 
@@ -121,7 +122,7 @@ que se olvida al apagar. El menú de pausa permite elegir escenario, música, vo
 ## Probar el rendimiento
 
 "Peleas solas" en el menú inicial hace que la consola juegue sola: 12 peleas pesadas (12 min), una por peleador (40 min),
-todas (6 h) o "lo nuevo" (5 min: escenarios de 2nd Impact, parry rojo, guardar y cargar, y las juezas).
+todas (6 h) o "lo nuevo" (10 min: escenarios de 2nd Impact y New Generation, parry rojo, guardar y cargar, y las juezas).
 
 Con el disco medidor, cada imagen lleva sus números también en un código de barras. De una grabación de la pantalla:
 

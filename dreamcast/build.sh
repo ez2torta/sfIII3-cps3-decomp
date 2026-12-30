@@ -78,6 +78,7 @@ check() {
     done
     [ "$missing" = 0 ] || exit 1
     [ -f "$ROOT/rom/sfiii2.zip" ] || echo "Sin rom/sfiii2.zip: no habrá escenarios ni música de 2nd Impact."
+    [ -f "$ROOT/rom/sfiii.zip" ] || echo "Sin rom/sfiii.zip: no habrá escenarios de New Generation."
 }
 
 run() {

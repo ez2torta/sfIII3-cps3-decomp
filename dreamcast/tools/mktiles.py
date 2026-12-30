@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mktiles.py <sfiii3.zip> <dir> [sfiii2.zip] : gfx.bin, packed.h, extra.h, extra_samples.h, extra_sets.txt and gfxsums.bin
+"""mktiles.py <sfiii3.zip> <dir> [sfiii2.zip] [sfiii.zip] : gfx.bin, packed.h, extra.h, extra_samples.h, extra_sets.txt and gfxsums.bin
 
 gfx.bin is the graphics SIMMs as the video chip addresses them (2048 pages of 32 KB), and after them the fighters' tiles
 made ready in part, so that the console has little to do with them:
@@ -25,6 +25,9 @@ import array, bisect, re, struct, sys, zipfile
 import extratune
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+import cps3rom
+
 from cps3gfx import Gfx, REPO, twiddle_order
 
 PAGE, ROM_PAGES, ENTRIES, FIGHTERS, NUMBERS, TIERS, STAGES = 0x8000, 2048, 4096, 20, 0x600, 3, 27
@@ -43,6 +46,91 @@ SECOND_IMPACT = ((12, "SAN FRANCISCO", "PL_KEN"), (3, "HONG KONG", "PL_YUN"), (4
                  (2, "AGUAS TERMALES", "PL_RYU"), (6, "BARCO PIRATA", "PL_ELENA"))
 # the tunes of its other stages, without them: by their stage's number there. train.c numbers them in this order
 SECOND_TUNES = (0, 1, 5, 7, 8, 9, 10, 13, 14, 15, 16, 17)
+
+
+# the stages of New Generation: its number, the name in the menu, and whose stage the rest of the game takes it for (the music).
+# Not Ryu's (2), whose tiles are of 256 colours, the ship (10), which comes out with grey patches, the one of a single
+# layer (14) or Gill's
+NEW_GENERATION = ((1, "NG NUEVA YORK", "PL_ALEX"), (3, "NG CEREZOS", "PL_IBUKI"), (4, "NG AGUAS TERMALES", "PL_RYU"),
+                  (5, "NG HONG KONG", "PL_YUN"), (6, "NG SALON ROJO", "PL_YANG"), (7, "NG LLUVIA", "PL_DUDLEY"),
+                  (9, "NG LABORATORIO", "PL_NECRO"), (11, "NG TEMPLO", "PL_IBUKI"),
+                  (15, "NG CASCADA", "PL_ELENA"), (16, "NG CUEVA", "PL_ORO"))
+def stage_entry(page, name, host, speeds, limits, layers, sizes, size):
+    """The lines of extra.h for one stage. Its pages: the colours (by day, and at 0x2000 in the shade), the music, the map (8 cells
+    of 16x16 tiles for each of its three layers, each tile its code and its attribute) and its transfer, with the dictionary in front"""
+    return [f'    {{ "{name}", {host}, {{ {(page + 3) * (PAGE // 2) + 0x200000:#x}, {size:#x}, {(page + 3) * (PAGE // 2) + 0x200080:#x}, 1 }},',
+            "      { " + ", ".join(f"{{ {speeds[2 * k]:#x}, {speeds[2 * k + 1]:#x} }}" for k in range(3)) + " },",
+            "      { " + ", ".join("{ " + ", ".join(map(str, v)) + " }" for v in limits) + " },",
+            f"      {{ {{ {page * PAGE + 0x400000:#x}, 0x4000, {sizes:#x} }}, {{ {page * PAGE + 0x402000:#x}, 0x14000, {sizes:#x} }} }}, {page}, {layers} }},"]
+
+
+def full(data):
+    return data + bytes(-len(data) % PAGE)
+
+
+def stage_limits(limits):
+    # some have their four sides around 0, the others around the middle of the map, as the camera here
+    return [[v + 512 for v in row[:4]] + list(row[4:]) if row[0] < 0 else list(row) for row in limits]
+
+
+def new_generation(path, page):
+    """As second_impact, without music. Its program is all encrypted, and its tables are read through the mask"""
+    stages, data = [], b""
+    cps3rom.KEY1, cps3rom.KEY2 = 0xB5FE053E, 0xFC03925A
+    with zipfile.ZipFile(path) as z:
+        chips = [z.read(f"sfiii-simm1.{i}") for i in range(4)]
+        word = lambda a: bytes(c[a >> 2] for c in chips)
+        word = lambda a, raw=word: (int.from_bytes(raw(a), "big") ^ cps3rom.mask(0x6000000 + a)).to_bytes(4, "big")
+        read = lambda form, at: struct.unpack_from(form, b"".join(map(word, range(at & ~3, at + struct.calcsize(form), 4))), at & 3)
+        pairs = {}
+
+        def graphics(at, n):
+            r = bytearray()
+            for a in range(at, at + n):
+                chip = a >> 22 << 1 | a & 1
+                if chip not in pairs:
+                    pairs[chip] = z.read(f"sfiii-simm{3 + chip // 8}.{chip % 8}")
+                r.append(pairs[chip][(a & 0x3FFFFF) >> 1])
+            return bytes(r)
+
+        assert read(">4I", 0x40BEEC + 16) == (0x1212160, 0x727F, 0x12121E0, 1), "not the sfiii.zip this was written for"
+        for n, name, host in NEW_GENERATION:
+            prep, size, src, kind = read(">4I", 0x40BEEC + 16 * n)
+            assert src == prep + 0x80 and kind == 1
+            colours = []
+            for number, to in ((52 + n, 0x2000), (69 + n, 0x12000)):
+                at, dst, bytes_ = read(">3I", 0x42D74C + 12 * number)
+                assert dst == to
+                colours.append(graphics(at - 0x400000, bytes_))
+            assert len(colours[0]) == len(colours[1]) <= 0x2000
+            tiles = graphics(prep * 2 - 0x400000, 0x100 + (size + 1) * 16)
+            whole, gfx.rom = gfx.rom, tiles         # only to unpack it
+            pixels, _, used = gfx.dec6(0x200080, 0x200000, (size + 1) * 16)
+            gfx.rom = whole
+            tiles = tiles[:0x100 + used]
+            blank = next(t for t in range(len(pixels) // 256) if not any(pixels[t * 256:(t + 1) * 256]))
+            counts = read(">4H", 0x40C184 + 8 * n)
+            cell_map = read(">I", 0x40C25C + 4 * n)[0] - 0x6000000
+            cells = []
+            for layer in range(3):
+                canvas = [struct.pack(">2H", 2 * blank, 0)] * (64 * 32)
+                for k in range(counts[layer]):
+                    # where it goes, as in the game's map: 4 bytes a tile, 64 of them a row. Layers of 6 cells start half a cell in
+                    dst, cell = read(">2I", read(">I", 0x441924 + 16 * n + 4 * layer)[0] - 0x6000000 + 8 * k)
+                    at = (dst - 0x2000) // 4
+                    for t in range(256):
+                        canvas[at + t // 16 * 64 + t % 16] = word(cell_map + cell * 1024 + 4 * t)
+                cells += [b"".join(b"".join(canvas[y * 64 + x:y * 64 + x + 16]) for y in range(top, top + 16))
+                          for top in (0, 16) for x in (0, 16, 32, 48)]
+            speeds = read(">6i", 0x40BB9C + 32 * n)
+            limits = stage_limits([read(">6h", 0x40CED0 + 48 * n + 12 * k) for k in range(3)])
+            tiles = full(tiles)
+            line = stage_entry(page, name, host, speeds, limits, 3 if counts[2] else 2, bytes_, size)
+            block = full(colours[0] + bytes(0x2000 - len(colours[0])) + colours[1]) + bytes(PAGE) + full(b"".join(cells)) + tiles
+            stages.append((page, len(block) // PAGE, size, line, False))
+            data += block
+            page += len(block) // PAGE
+    return data, stages
 
 
 def second_impact(path, page):
@@ -84,26 +172,17 @@ def second_impact(path, page):
             whole, gfx.rom = gfx.rom, tiles         # only to see how long it is
             tiles = tiles[:0x100 + gfx.dec6(0x200080, 0x200000, (size + 1) * 16)[2]]
             gfx.rom = whole
-            speeds = read(">4i", 0x162118 + 32 * n)
-            limits = [read(">6h", 0x162B78 + 48 * n + 12 * k) for k in (0, 1)]
-            # the hot springs have their four sides around 0, the others around the middle of the map, as the camera here
-            limits = [[v + 512 for v in row[:4]] + list(row[4:]) if row[0] < 0 else list(row) for row in limits]
+            speeds = [*read(">4i", 0x162118 + 32 * n), 0, 0]
+            limits = stage_limits([read(">6h", 0x162B78 + 48 * n + 12 * k) for k in (0, 1)] + [(0,) * 6])
             cells = read(">8192H", read(">I", 0x162680 + 4 * n)[0] - 0x6000000 + 1024)      # the first cell is blank
-            attrs = sorted(set(cells[1::2]))
-            assert len(attrs) <= 32 and max(cells[::2]) < 4096
-            packed = [c >> 1 | attrs.index(a) << 11 for c, a in zip(cells[::2], cells[1::2])]
-            first = b"".join(c + bytes(0x2000 - len(c)) for c in (*colours, struct.pack(">4096H", *packed), struct.pack(f">{len(attrs)}H", *attrs)))
-            tiles += bytes(-len(tiles) % PAGE)
-            line = [f'    {{ "{name}", {host}, {{ {(page + 2) * (PAGE // 2) + 0x200000:#x}, {size:#x}, {(page + 2) * (PAGE // 2) + 0x200080:#x}, 1 }},',
-                    f"      {{ {{ {speeds[0]:#x}, {speeds[1]:#x} }}, {{ {speeds[2]:#x}, {speeds[3]:#x} }} }},",
-                    "      { " + ", ".join("{ " + ", ".join(map(str, v)) + " }" for v in limits) + " },",
-                    f"      {{ {{ {page * PAGE + 0x400000:#x}, 0x4000, {bytes_:#x} }}, {{ {page * PAGE + 0x402000:#x}, 0x14000, {bytes_:#x} }} }}, {page} }},"]
+            tiles = full(tiles)
+            line = stage_entry(page, name, host, speeds, limits, 2, bytes_, size)
             block, used = tunes.stage(n)
             sets.append(used)
-            pages = 2 + len(tiles) // PAGE
-            stages.append((page, pages, size, line))
-            data += first + bytes(PAGE - len(first)) + block + bytes(PAGE - len(block)) + tiles
-            page += pages
+            block = full(colours[0] + bytes(0x2000 - len(colours[0])) + colours[1]) + full(block) + full(struct.pack(">8192H", *cells)) + tiles
+            stages.append((page, len(block) // PAGE, size, line, True))
+            data += block
+            page += len(block) // PAGE
         tune_page = page                            # a page each
         for n in SECOND_TUNES:
             block, used = tunes.stage(n)
@@ -123,8 +202,13 @@ def second_impact(path, page):
 
 
 extra, extras, rows, sets, tune_page = b"", [], [], [], 0
-if len(sys.argv) > 3:
-    extra, extras, rows, sets, tune_page = second_impact(sys.argv[3], ROM_PAGES)
+roms = {Path(p).name: p for p in sys.argv[3:]}
+if "sfiii2.zip" in roms:
+    extra, extras, rows, sets, tune_page = second_impact(roms["sfiii2.zip"], ROM_PAGES)
+if "sfiii.zip" in roms:             # after those, which have music
+    more, stages = new_generation(roms["sfiii.zip"], ROM_PAGES + len(extra) // PAGE)
+    extra, extras = extra + more, extras + stages
+if extra:
     gfx.rom += extra
     ROM_PAGES += len(extra) // PAGE
     STAGES += len(extras)
@@ -303,10 +387,10 @@ add_screen("CAR", BONUS)
 add_screen("SEAN", BONUS)
 stage_pages.append({*range(652, 682), *range(764, 768)})     # Gill's, among the patterns of the effects: how he comes, and how he goes
 transfers.append({})
-for page, pages_, size, _ in extras:
+for page, pages_, size, _, _ in extras:
     stage_pages.append(set(range(page, page + pages_)))
     transfers.append({})
-    add_long(transfers[-1], ((page + 2) * PAGE + 0x400100) >> 1, ((page + 2) * PAGE + 0x400000) >> 1, size)
+    add_long(transfers[-1], ((page + 3) * PAGE + 0x400100) >> 1, ((page + 3) * PAGE + 0x400000) >> 1, size)
 assert len(stage_pages) == STAGES
 for cg in range(FIGHTERS * NUMBERS, 0x10000):
     p = gfx.pattern(cg)
@@ -401,9 +485,10 @@ for g in range(GROUPS):
     h.append("    { " + ", ".join("(const u16[]){ " + "".join(f"{a}, {b}, " for a, b in r) + "0 }" for r in runs[g]) + " },")
 h += ["};", "#endif", ""]
 (out / "packed.h").write_text("\n".join(h))
-h = ["/* made by ../tools/mktiles.py: the stages of 2nd Impact, if its ROM was there */", f"#define EXTRA_STAGES {len(extras)}"]
-h += [f"#define EXTRA_TUNES {len(sets) - len(extras)}", f"#define EXTRA_TUNE_PAGE {tune_page}"]
-h += ["#define EXTRA_PAGES " + " ".join(f"{{ (const u16[]){{ {p}, {n}, 0 }}, (const u16[]){{ {extratune.CODE + i}, 0 }} }}," for i, (p, n, _, _) in enumerate(extras))]
+tuned = sum(e[4] for e in extras)
+h = ["/* made by ../tools/mktiles.py: the stages of 2nd Impact and of New Generation, if their ROMs were there */", f"#define EXTRA_STAGES {len(extras)}"]
+h += [f"#define EXTRA_TUNED {tuned}           /* the first ones, with music */", f"#define EXTRA_TUNES {len(sets) - tuned}", f"#define EXTRA_TUNE_PAGE {tune_page}"]
+h += ["#define EXTRA_PAGES " + " ".join(f"{{ (const u16[]){{ {p}, {n}, 0 }}, (const u16[]){{ {extratune.CODE + i if music else 0}, 0 }} }}," for i, (p, n, _, _, music) in enumerate(extras))]
 h += ["#ifdef EXTRA_DATA", "static const EXTRA extras[] = {"] + [l for e in extras for l in e[3]] + ["};", "#endif"]
 (out / "extra.h").write_text("\n".join(h) + "\n")
 (out / "extra_samples.h").write_text("\n".join(rows) + "\n")

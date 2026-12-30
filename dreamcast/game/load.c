@@ -30,8 +30,9 @@ typedef struct {
 #include <stdio.h>
 #endif
 static const SCENE q_art = { (const u16[]){ 490, 21, 0 }, (const u16[]){ 0 } };
-static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact, with their music */
+static const SCENE extra[EXTRA_STAGES + 1] = { EXTRA_PAGES };       /* the stages of 2nd Impact, with their music, and of New Generation */
 static const SCENE gill = { (const u16[]){ 652, 30, 764, 4, 0 }, (const u16[]){ 0 } };
+_Static_assert((int)SCENE_EXTRA + EXTRA_STAGES <= (int)SCENE_TUNE, "too many stages");
 static u16 tune_pages[3], tune_codes[3];                     /* the music chosen in train.c, + which one it is */
 static const SCENE tune = { tune_pages, tune_codes };
 #define SCENE_OF(what) ((what) >= SCENE_TUNE ? &tune : (what) == SCENE_Q_ART ? &q_art : (what) == SCENE_GILL ? &gill : (what) >= SCENE_EXTRA ? &extra[(what) - SCENE_EXTRA] : &scenes[what])

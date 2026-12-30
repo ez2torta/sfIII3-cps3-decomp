@@ -258,7 +258,7 @@ u32 video_fight;                        /* load.c: two are fighting: a bit for t
 u32 packed_budget = PACKED_BUDGET, packed_on, strips_off;
 static u32 packed_used, packed_plan;    /* pages of the fighters that are on; a new plan is being made */
 static u32 unpacked_used;               /* and of those that are not */
-static unsigned long long stages_on;    /* a bit for each stage (33 with those of 2nd Impact), for the title, for the menus, for Q's art, for the two bonus stages and for Gill */
+static unsigned long long stages_on;    /* a bit for each stage (44 with those of 2nd Impact and New Generation), for the title, for the menus, for Q's art, for the two bonus stages and for Gill */
 static u8 packed_groups[sizeof(packed_size) / sizeof(packed_size[0]) + 1] = { 0xFF };   /* all that are on, and 0xFF */
 
 #define PACKED_COMMON (1 << 20)

@@ -69,7 +69,7 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "RIVAL", foe_of },
     { "ROUNDS AL ELEGIR", rounds_of, 1 },
     { "AL TERMINAR LA PELEA", after_of },
-    { "EXTRAS DE 2ND IMPACT", no_yes, 1 },
+    { "ESCENARIOS EXTRA", no_yes, 1 },
     { "VOLVER AL MENU INICIAL" },
     { "PAUSA EN PELEA", pause_of, 1 },
     { "GUARDAR SITUACION" },
@@ -95,25 +95,29 @@ static void survival_new(void);
 #define ROW(n) ((!EVENT ? rows_train : surv.on ? rows_survival : rows_event)[n])
 #define IS(o) (option[o].value)
 #define SECOND (IS(O_SECOND) ? EXTRA_STAGES : 0)
+#define SECOND_TUNED (IS(O_SECOND) ? EXTRA_TUNED : 0)
 #define MORE_TUNES (IS(O_SECOND) ? EXTRA_TUNES : 0)     /* and of its tunes whose stages are not here */
 #define STAGES 21               /* 0: the game's choice; then stage + 1; then those of 2nd Impact */
 #define AT_RANDOM (-1)          /* the event only: one of them, drawn at each player select */
 
-/* ---- the stages of 2nd Impact: background 18 of the game's tables (prep.py), two layers without anything that moves by itself */
+/* ---- the stages of 2nd Impact and New Generation: background 18 of the game's tables (prep.py), two or three layers without
+   anything that moves by itself */
 
 typedef struct {
     const char* name;
     s16 host;                   /* the stage it is for the rest of the game */
     BG_GFX gfx;
-    s32 speed[2][2];
-    s16 limit[2][6];
+    s32 speed[3][2];
+    s16 limit[3][6];
     XFER colours[2];
-    u16 page;                   /* of gfx.bin: the colours, at 0x4000 the map and at 0x6000 its attributes; in the next, the music */
+    u16 page;                   /* of gfx.bin: the colours; in the next, the music; in the third, the map */
+    u8 layers;
 } EXTRA;
 #define EXTRA_DATA
 #include "extra.h"
 
 s32 train_stage;                /* + 1 */
+s32 extra_layers;
 BG_GFX extra_gfx;
 XFER extra_colours[2];
 s32 extra_speed[3][2];
@@ -149,7 +153,7 @@ static const char* const more_tunes[] = { "2I TEMA 1", "2I TEMA 2", "2I TEMA 3",
 #if EXTRA_STAGES
 /* the page of a tune of 2nd Impact: those of the stages are beside them, the others one after another */
 static u16 tune_page(u32 n) {
-    return n < EXTRA_STAGES ? extras[n].page + 1 : EXTRA_TUNE_PAGE + n - EXTRA_STAGES;
+    return n < EXTRA_TUNED ? extras[n].page + 1 : EXTRA_TUNE_PAGE + n - EXTRA_TUNED;
 }
 #endif
 
@@ -178,7 +182,7 @@ u32 extra_music(u32 code) {
         if (even == 0 || even == 1) {
             if (train_music(codes, &page)) {
                 code = codes[1] ? codes[even] : codes[0];
-            } else if (train_stage) {
+            } else if (train_stage && train_stage <= EXTRA_TUNED) {
                 code = CODE + train_stage - 1;
             }
             if (code >= CODE) {
@@ -215,22 +219,20 @@ void extra_begin(void) {
     memcpy(extra_colours, e->colours, sizeof(extra_colours));
     memcpy(extra_speed, e->speed, sizeof(e->speed));
     memcpy(extra_limit, e->limit, sizeof(e->limit));
+    extra_layers = e->layers;
 #endif
 }
 
-/* bg_cell_write, from the page. A tile: its code, and from bit 11 which of the attributes */
+/* bg_cell_write, from the page. A tile: its code and its attribute */
 void extra_cell(s32 layer, s32 ofs, s32 cell, s32 attr) {
 #if EXTRA_STAGES
-    const u8* page = video_page(extras[train_stage - 1].page);
-    const u8* map = page + 0x4000 + (cell - 1) * 512;
+    const u8* map = video_page(extras[train_stage - 1].page + 2) + (cell - 1) * 1024;
     u16* to = (u16*)((u8*)bg_w.bgw[layer].bg_address + ofs);
     s32 x, y;
     for (y = 0; y < 16; y++, to += 0x80) {
-        for (x = 0; x < 16; x++, map += 2) {
-            u32 tile = map[0] << 8 | map[1];
-            const u8* a = page + 0x6000 + (tile >> 11) * 2;
-            to[x * 2] = ((tile & 0x7FF) << 1) + (bg_w.scroll_cg_adr >> 7);
-            to[x * 2 + 1] = (a[0] << 8 | a[1]) + attr;
+        for (x = 0; x < 16; x++, map += 4) {
+            to[x * 2] = (map[0] << 8 | map[1]) + (bg_w.scroll_cg_adr >> 7);
+            to[x * 2 + 1] = (map[2] << 8 | map[3]) + attr;
         }
     }
 #endif
@@ -257,6 +259,9 @@ static void extra_layer(s32 n, void (*move)(void)) {
 void BG_extra(void) {
     extra_layer(1, bg_base_move_common);
     extra_layer(0, bg_move_common);
+    if (extra_layers > 2) {
+        extra_layer(2, bg_move_common);
+    }
     zoom_ud_check();
     bg_pos_hosei2();
     Bg_Family_Set();
@@ -1450,7 +1455,7 @@ static void menu_frame(u32 down) {
         n = STAGES + SECOND + 1 - low;
         IS(o) = (IS(o) - low + n + step) % n + low;
     } else if (o == O_MUSIC) {
-        n = TUNES + SECOND + MORE_TUNES + 1;
+        n = TUNES + SECOND_TUNED + MORE_TUNES + 1;
         IS(o) = (IS(o) + n + step) % n;
     } else if (option[o].names) {
         for (n = 0; option[o].names[n]; n++) {
@@ -2049,8 +2054,8 @@ void show_frame(u16* io) {
     IS(O_DRILL) = show.part == SHOW_DRILL ? X_RED : X_NONE;
     IS(O_DUMMY) = D_STAND;
     if (G_No0 == G0_GAME && G_No1 == G1_SELECT) {
-        My_char[0] = show.part < SHOW_DRILL ? 2 + show.part * 2 : 2;
-        My_char[1] = show.part < SHOW_DRILL ? 3 + show.part * 2 : KEN;
+        My_char[0] = show.part < SHOW_DRILL ? 1 + (1 + show.part * 2) % 14 : 2;      /* 1 to 14, in turn */
+        My_char[1] = show.part < SHOW_DRILL ? 1 + (2 + show.part * 2) % 14 : KEN;
         p[0] = hw_frame % 40 < 4 ? PAD_LP : 0;
         show.fighting = 0;
         show.fresh = 1;
@@ -2244,11 +2249,11 @@ static void menu_draw(void) {
             }
         } else if (i == O_MUSIC) {
 #if EXTRA_STAGES
-            if (IS(i) > TUNES && IS(i) <= TUNES + EXTRA_STAGES) {
+            if (IS(i) > TUNES && IS(i) <= TUNES + EXTRA_TUNED) {
                 text(extras[IS(i) - TUNES - 1].name, 200, y, rgb);
             } else
 #endif
-            text(IS(i) > TUNES + EXTRA_STAGES ? more_tunes[IS(i) - TUNES - EXTRA_STAGES - 1] :
+            text(IS(i) > TUNES + EXTRA_TUNED ? more_tunes[IS(i) - TUNES - EXTRA_TUNED - 1] :
                  IS(i) ? tunes[IS(i) - 1].name : "LA DEL ESCENARIO", 200, y, rgb);
         } else if (option[i].names) {
             text(option[i].names[IS(i)], 200, y, rgb);

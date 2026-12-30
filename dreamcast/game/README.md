@@ -72,7 +72,7 @@ The picture is 600x448 (600x224 in 240p); it can also be 640 wide, or fill all t
 The menu draws 640 pixels across unless told to draw 1280: on the console, `../tools/pvrbench.c` (about 1000 tiles) took
 13 ms a picture at 640 and 24 ms at 1280. 16 bit textures in place of VQ gained 1 ms or less, and the opaque list 1 to 2.
 
-"Peleas solas: lo nuevo" (or `TOUR=4`) is a test of what is not a match, in `train.c` (`show_frame`): the stages of 2nd Impact,
+"Peleas solas: lo nuevo" (or `TOUR=4`) is a test of what is not a match, in `train.c` (`show_frame`): the stages of 2nd Impact and New Generation,
 the red parry drill, save and load, and a tied round for the judges, round and round, about five minutes each time.
 
 `tour.c` plays by itself (menu: "Peleas solas"; `TOUR=1` to 3 at build time, or in the environment of the PC bench with
@@ -142,6 +142,11 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - Six of them: San Francisco, Hong Kong, London, the red palace, the hot springs and the pirate ship (`SECOND_IMPACT` in
   `mktiles.py`; only stages of two layers). The hot springs keep their camera limits around 0, not 512: 512 is added. A track of
   their tune chooses no bank and takes the one left by the tune before, always 0 there: `extra_sequence` sets it.
+- **Stages of New Generation**, only with `rom/sfiii.zip`: ten, listed in `NEW_GENERATION` of `mktiles.py`, after those of 2nd
+  Impact. Its program is all encrypted (`tools/cps3rom.py` has the mask; its keys are others) and its tables have the shape of
+  2nd Impact's. Most have three layers, the far one behind (`extra_layers`); layers of 6 cells start half a cell in. They have no
+  music of their own: the fighter's stage they stand for gives it. Left out: Ryu's (256 colours), the ship (grey patches), the
+  one of a single layer and Gill's. Without their objects, some edges show black.
 - **Their music** is 2nd Impact's, played by the third game's own driver, which has the same tables of volume and pitch and reads the same
   sequences. `../tools/extratune.py` makes a block of each tune (its instruments and its sequence), in the second page of the
   stage; `train.c` copies it to memory and gives it when the game asks for the stage's music. The samples come after the stages in
