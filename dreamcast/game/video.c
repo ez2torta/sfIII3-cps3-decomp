@@ -131,6 +131,10 @@ static void pages_load(u32 page, u32 count) {
     vb_page_read(page, count, to);
 }
 
+/* a page on its way out of video memory: all of it at once (page_get), or a piece at a time (page_promote) */
+static u8 swap[GFX_PAGE] ALIGN(32);
+static u16 promoting = NONE;
+
 static const u8* page_get(u32 page) {
     if (page >= GFX_PAGES) {
         plat_fatal("graphics past the end of the ROM");
@@ -143,8 +147,8 @@ static const u8* page_get(u32 page) {
                 pages_load(page, 1);
             }
         } else {
-            static u8 swap[GFX_PAGE] ALIGN(32);
             s32 f, i;
+            promoting = NONE;       /* what had been brought of it is written over */
             vb_spare_get(s, swap);
             spare_leave(s);
             spare_used[s] = 0;
@@ -182,14 +186,12 @@ static const u8* page_look(u32 page) {
 /* In the time that a frame has left, those that are read again and again come back, a piece each time. 0: nothing to do. */
 #define PIECE 1024
 static s32 page_promote(void) {
-    static u8 swap[GFX_PAGE] ALIGN(32);
     static u32 at;
-    static u16 page = NONE;
     s32 s, i, f;
-    if (page != NONE && (page_frame[page] != NONE || (s = spare_find(page)) < 0)) {
-        page = NONE;            /* it has come by itself, or gone */
+    if (promoting != NONE && (page_frame[promoting] != NONE || (s = spare_find(promoting)) < 0)) {
+        promoting = NONE;            /* it has come by itself, or gone */
     }
-    if (page == NONE) {
+    if (promoting == NONE) {
         for (i = 0, s = -1; i < spares; i++) {
             if (spare_page[i] != NONE && spare_hits[i] >= 24 && (s < 0 || spare_hits[i] > spare_hits[s])) {
                 s = i;
@@ -198,7 +200,7 @@ static s32 page_promote(void) {
         if (s < 0) {
             return 0;
         }
-        page = spare_page[s];
+        promoting = spare_page[s];
         at = 0;
     }
     if (at < GFX_PAGE) {
@@ -211,12 +213,12 @@ static s32 page_promote(void) {
     }
     spare_leave(s);
     spare_used[s] = spare_hits[s] = 0;
-    f = frame_take(page);
+    f = frame_take(promoting);
     for (i = 0; i < GFX_PAGE / 4; i++) {
         ((u32*)frame_mem[f])[i] = ((u32*)swap)[i];
     }
     video_stats.promoted++;
-    page = NONE;
+    promoting = NONE;
     return 1;
 }
 

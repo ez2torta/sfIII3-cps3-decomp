@@ -442,7 +442,9 @@ s32 hw_get_imask(void) {
 #ifndef TASK_STACK
 #define TASK_STACK 0x4000       /* the arcade's 1 KB is too little for GCC's frames */
 #endif
-static u8 stacks[8][TASK_STACK] ALIGN(32);
+/* of the 8 tasks of the arcade, 1 and 7 are never made */
+static u8 stacks[6][TASK_STACK] ALIGN(32);
+static const s8 stack_of[8] = { 0, -1, 1, 2, 3, 4, 5, -1 };
 static u32 scheduler_sp;
 static u32 dead_sp;
 
@@ -453,7 +455,10 @@ static void task_first_run(void) {
 }
 
 void task_dispatch(TCB* task) {
-    s32 n = task - task_tbl;
+    s32 n = stack_of[task - task_tbl];
+    if (n < 0) {
+        plat_fatal("a task without a stack");
+    }
     if (task->sp == task->stack_top) {
         *(u32*)stacks[n] = 0x5AFE57AC;
         task->sp = (u32*)task_stack_make(stacks[n] + TASK_STACK, task_first_run);
