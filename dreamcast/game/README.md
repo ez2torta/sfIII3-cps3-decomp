@@ -97,7 +97,17 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - **Boxes**: what the game tests, copied just before it does. The picture is one frame behind, so those of the frame before are drawn.
   Some do not fit the drawing (the landing of a jumping attack keeps standing boxes): that is the game's own data.
 - **Meter**: startup counts the first active frame; frames stopped by a hit are not counted. Advantage is who can act first.
-- **Dummy**: guard and parry are put in the command work for the hit test only. The recording holds 900 frames of controller 1.
+- **Dummy**: guard and parry are put in the command work for the hit test only. Five recordings of 900 frames of controller 1;
+  "ESPACIO DE GRABACION" AL AZAR draws one of those that have something for each round, and records into the first empty one.
+- **Counter** ("CONTRAATAQUE", "CUANDO CONTRAATACA"): after a knockdown or a throw, a guard or a hit, the dummy does one of its own
+  specials (shown by its command, read from `pl_CMD`), its super art, a jump, a throw, a low jab or a recording. A special is
+  kept entered in its command work while the stun lasts and a button goes down or up every picture, so it starts on the first
+  free picture (PC bench: Ken after a sweep, a guard and a hit). A recording starts one picture later. Throws and normals
+  take only a press, not a release, and may be a picture late.
+- **Parry help** ("AYUDA DE PARRY"): the four parry windows of pad 1 as they run (forward, down, air, against a jump) and, for
+  each blow that arrives, parried and how long before, early, late or no tap.
+- **Charge meter** ("MEDIDOR DE CARGA"): the game's own counters for the down and back charges. **Distance** ("DISTANCIA"):
+  between the two fighters' positions, in pixels of the arcade.
 - **Survival** ("Modo": SURVIVAL; `TRAIN_SURVIVAL`): the special event underneath (`train_on` 2) with `surv.on`, one round against the
   CPU. `event_over` keeps the count and picks the next foe, `train_controls` chooses both fighters again after the first fight, and
   the life left plus 48 of 160 is given at the start of the next. A drawn round gives the whole life back. On the PC bench:

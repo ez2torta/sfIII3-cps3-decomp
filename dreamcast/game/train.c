@@ -11,6 +11,7 @@
 #include "work.h"
 #include "romdata.h"
 #include "fighter.h"
+#include "cmd_data.h"
 #include "hw.h"
 #include "train.h"
 #include "video.h"
@@ -23,7 +24,8 @@ s32 train_on;
 /* ---- the options */
 
 enum { O_GO, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN, O_STAGE,
-       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, O_SAVE, O_LOAD, O_DRILL, OPTIONS };
+       O_RECORD, O_CENTER, O_CORNER, O_STEP, O_SELECT, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_SECOND, O_HOME, O_PAUSE, O_SAVE, O_LOAD, O_DRILL, O_COUNTER, O_WHEN, O_SLOT, O_HELP, O_CHARGE, O_DIST,
+       OPTIONS };
 enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
@@ -31,6 +33,15 @@ enum { P_NO, P_ALL, P_CHANCE, P_RED };
 enum { X_NONE, X_RED, X_M37, X_CONFIRM, X_AIRBORNE, X_PUNISH, X_THROW };           /* the drills */
 
 static const char* const no_yes[] = { "NO", "SI", 0 };
+/* what the dummy does as soon as it is free again: the specials are its own, told apart by their command */
+#define SPECIALS 8
+enum { C_NO, C_JUMP, C_THROW, C_LOW, C_SPECIAL, C_SUPER = C_SPECIAL + SPECIALS, C_PLAY };
+static const char* const counter_of[] = { "NO", "SALTO", "AGARRE", "DEBIL ABAJO", "ESPECIAL 1", "ESPECIAL 2", "ESPECIAL 3", "ESPECIAL 4",
+                                          "ESPECIAL 5", "ESPECIAL 6", "ESPECIAL 7", "ESPECIAL 8", "SUPER", "GRABACION", 0 };
+enum { W_RISE, W_GUARD, W_HIT, W_ANY };
+static const char* const when_of[] = { "AL LEVANTARSE", "TRAS BLOQUEAR", "TRAS UN GOLPE", "SIEMPRE", 0 };
+#define SLOTS 5
+static const char* const slot_of[] = { "1", "2", "3", "4", "5", "AL AZAR", 0 };
 static const char* const boxes_of[] = { "NO", "GOLPES", "TODAS", 0 };
 static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
 static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
@@ -75,10 +86,16 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
     { "GUARDAR SITUACION" },
     { "CARGAR SITUACION" },
     { "EJERCICIO", drill_of },
+    { "CONTRAATAQUE", counter_of },
+    { "CUANDO CONTRAATACA", when_of },
+    { "ESPACIO DE GRABACION", slot_of },
+    { "AYUDA DE PARRY", no_yes },
+    { "MEDIDOR DE CARGA", no_yes },
+    { "DISTANCIA", no_yes },
 };
 /* what each mode shows, in order */
-static const u8 rows_train[] = { O_GO, O_DRILL, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
-                                 O_RECORD, O_CENTER, O_CORNER, O_SAVE, O_LOAD, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
+static const u8 rows_train[] = { O_GO, O_DRILL, O_BOXES, O_METER, O_HISTORY, O_DATA, O_HELP, O_CHARGE, O_DIST, O_DUMMY, O_GUARD, O_PARRY, O_TECH,
+                                 O_RISE, O_COUNTER, O_WHEN, O_LIFE, O_ART, O_STUN, O_SLOT, O_RECORD, O_CENTER, O_CORNER, O_SAVE, O_LOAD, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
 static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 static const u8 rows_survival[] = { O_GO, O_STAGE, O_MUSIC, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 #define EVENT (train_on == TRAIN_EVENT)
@@ -1187,6 +1204,145 @@ static void drill_draw(void) {
     number(drill.tries, text(" DE ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
 }
 
+/* ---- the parry help: the four windows of pad 1 as they run, and for each blow that arrives, how its tap fell */
+
+enum { H_NONE, H_PARRY, H_EARLY, H_LATE, H_NO_TAP, H_WASTED };
+#define KINDS 4
+#define HELP_OLD 30             /* a tap older than this was not meant for the blow */
+static const s8 parry_slot[KINDS][2] = { { 3, 3 }, { 4, 4 }, { 5, 6 }, { 12, 12 } };  /* forward, down, in the air, against a jump */
+static struct {
+    s32 now[KINDS], top[KINDS], ago[KINDS];
+    s32 blow, stop, waited;     /* pictures since the last blow; before this one is looked at; since one without a tap */
+    s32 result, by, since;
+} help;
+
+static void help_say(s32 result, s32 by) {
+    help.result = result;
+    help.by = by;
+    help.since = 0;
+}
+
+static void help_watch(s32 after) {
+    PLW* w = &plw[0];
+    s32 k, n = w->wu.routine_no[2], rno = w->wu.routine_no[1], tap = -1;
+    if (!after) {
+        help.since++;
+        help.blow++;
+        for (k = 0; k < KINDS; k++) {
+            s32 now = w->cp->waza_flag[parry_slot[k][0]], other = w->cp->waza_flag[parry_slot[k][1]];
+            now = now > other ? now : other;
+            if (now > help.now[k]) {
+                help.ago[k] = 0;
+                help.top[k] = now;
+                if (help.waited) {
+                    help_say(H_LATE, help.waited);
+                    help.blow = help.waited = 0;
+                }
+            } else if (help.ago[k] < 99) {
+                help.ago[k]++;
+            }
+            help.now[k] = now > 0 ? now : 0;
+        }
+        help.stop = w->wu.dm_stop;
+        if (help.waited && ++help.waited > LATE_TIME) {
+            help.waited = 0;
+        }
+        return;
+    }
+    if (w->wu.dm_stop == 0 || w->wu.dm_stop == help.stop) {
+        return;                 /* nothing arrived in this picture */
+    }
+    for (k = 0; k < KINDS; k++) {
+        if (help.top[k] && help.ago[k] < help.blow && help.ago[k] < HELP_OLD && (tap < 0 || help.ago[k] < help.ago[tap])) {
+            tap = k;
+        }
+    }
+    help.blow = help.waited = 0;
+    if (rno != PLAYER_DAMAGE && n >= 31 && n <= 35) {
+        help_say(H_PARRY, tap < 0 ? 0 : help.ago[tap]);
+    } else if (tap < 0) {
+        help_say(H_NO_TAP, 0);
+        help.waited = 1;
+    } else {
+        s32 low = tap == 1;
+        s32 window = help.top[tap] - blocking_term_tbl[sel_sp_ch_tbl[plw[1].wu.kind_of_waza >> 3] == 0][low] + 1;
+        help_say(help.ago[tap] >= window ? H_EARLY : H_WASTED, help.ago[tap] - window + 1);
+    }
+#ifdef TRACE
+    fprintf(stderr, "HELP %d by %d picture %d\n", (int)help.result, (int)help.by, (int)hw_frame);
+#endif
+}
+
+static void help_draw(void) {
+    static const char* const name[KINDS] = { "ADELANTE", "ABAJO", "AIRE", "ANTIAEREO" };
+    static const struct { const char* word; u32 rgb; } said[] = {
+        { "", 0 }, { "PARRY! ANTES: ", 0x60FF60 }, { "TEMPRANO POR ", 0xFFD040 }, { "TARDE POR ", 0xFF7060 },
+        { "SIN TOQUE", 0xB0B0B0 }, { "NO CONTO", 0xFFD040 },
+    };
+    s32 k, x, y = 56;
+    for (k = 0; k < KINDS; k++, y += 8) {
+        text(name[k], 128, y, help.now[k] ? WHITE : GREY);
+        fill(188, y + 1, 188 + 20 * 3, y + 6, 0x202028);
+        if (help.now[k]) {
+            fill(188, y + 1, 188 + (help.now[k] < 20 ? help.now[k] : 20) * 3, y + 6, 0x40E0E0);
+        }
+    }
+    if (help.result && help.since < 90) {
+        x = text(said[help.result].word, 128, y, said[help.result].rgb);
+        if (help.result >= H_PARRY && help.result <= H_LATE) {
+            number(help.by, x, y, said[help.result].rgb, 0);
+        }
+    }
+}
+
+/* ---- the charges of pad 1, read from the game's own counters */
+
+static void charge_draw(void) {
+    static const char* const name[2] = { "CARGA ABAJO", "CARGA ATRAS" };
+    static const s8 way[2] = { CMD_LV_DOWN, CMD_LV_BACK };
+    s32 k, i, y = IS(O_HELP) ? 98 : 56;
+    for (k = 0; k < 2; k++) {
+        s32 has = 0, best = 0, charged = 0, loose = 0;
+        for (i = CMD_SA_GROUND; i < CMD_SLOTS; i++) {
+            const s16* r;
+            const WAZA_WORK* w = &waza_work[0][i];
+            if (plw[0].cp->waza_flag[i] == -1) {
+                continue;
+            }
+            r = (const s16*)((intptr_t*)pl_CMD[plw[0].player_number])[i] + CMD_HEAD_WORDS;
+            if (r[0] != 2 || !(r[3] & way[k]) || r[2] <= 0) {
+                continue;
+            }
+            has = 1;
+            if (w->w_type == 2) {
+                s32 left = w->w_lvr & CMD_LV_EXACT ? w->free2 : w->free1, part = (r[2] - left) * 60 / (r[2] + 1);
+                best = part > best ? part : best;
+                charged |= w->uni0.tame.flag;
+            } else if (w->w_type) {
+                loose = 1;          /* let go: the rest of the command is awaited */
+            }
+        }
+        if (has) {
+            text(name[k], 128, y, GREY);
+            fill(200, y + 1, 260, y + 6, 0x202028);
+            if (charged || loose) {
+                fill(200, y + 1, 260, y + 6, charged ? 0x40FF60 : 0xF0C020);
+                text(charged ? "LISTA" : "SUELTA", 264, y, charged ? 0x60FF60 : 0xF0C020);
+            } else if (best > 0) {
+                fill(200, y + 1, 200 + best, y + 6, 0x3878F0);
+            }
+            y += 8;
+        }
+    }
+}
+
+static void distance_draw(void) {
+    s32 d = plw[0].wu.xyz[0].disp.pos - plw[1].wu.xyz[0].disp.pos;
+    number(d < 0 ? -d : d, text("DISTANCIA ", 156, 46, GREY), 46, WHITE, 0);
+}
+
+static void counter_watch(void);
+
 void train_hits(s32 after) {
     s32 p;
     if (EVENT) {
@@ -1211,11 +1367,18 @@ void train_hits(s32 after) {
         drill_watch(after);
     }
     if (after) {
+        counter_watch();
+        if (IS(O_HELP) && !IS(O_DRILL)) {
+            help_watch(1);
+        }
         dummy_restore();
         for (p = 0; p < 2; p++) {
             track[p].stopped = plw[p].wu.hit_stop != 0;
         }
         return;
+    }
+    if (IS(O_HELP) && !IS(O_DRILL)) {
+        help_watch(0);
     }
     boxes_take();
     frames_count();
@@ -1228,8 +1391,9 @@ void train_hits(s32 after) {
 /* ---- between the frames: the gauges, the clock, and player 2's hands */
 
 #define TAPE 900                /* 15 seconds */
-static u16 tape[TAPE];
-static s32 taped, playing, recording;
+static u16 tape[SLOTS][TAPE];
+static s32 taped[SLOTS], slot, playing, recording;
+
 
 static u32 turned(u32 held) {
     return (held & ~0xC) | (held & 4) << 1 | (held & 8) >> 1;
@@ -1254,7 +1418,7 @@ static void keep_filled(void) {
         } else {
             hurt[p].quiet = 0;
         }
-        if ((IS(O_ART) || IS(O_DRILL) == X_M37 || IS(O_DRILL) == X_CONFIRM) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
+        if ((IS(O_ART) || IS(O_COUNTER) == C_SUPER || IS(O_DRILL) == X_M37 || IS(O_DRILL) == X_CONFIRM) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
             sa->store = sa->store_max;
             if (sa->gauge_type == SA_GAUGE_TIMER) {
                 sa->gauge.s.h = sa->gauge_len;
@@ -1264,6 +1428,185 @@ static void keep_filled(void) {
             sa_gauge_flash[p] |= 1;
         }
     }
+}
+
+/* the slot that a new recording goes to: the chosen one; with "AL AZAR", the first that is empty */
+static s32 slot_to_record(void) {
+    s32 i;
+    if (IS(O_SLOT) < SLOTS) {
+        return IS(O_SLOT);
+    }
+    for (i = 0; i < SLOTS - 1 && taped[i]; i++) {
+    }
+    return i;
+}
+
+/* the one that plays next: the chosen one, or one of those that have something */
+static s32 slot_to_play(void) {
+    s32 i, n = 0, full[SLOTS];
+    if (IS(O_SLOT) < SLOTS) {
+        return IS(O_SLOT);
+    }
+    for (i = 0; i < SLOTS; i++) {
+        if (taped[i]) {
+            full[n++] = i;
+        }
+    }
+    return n ? full[chance(n)] : 0;
+}
+
+/* a pad frame of the recording; 0 between two rounds of it */
+static u32 tape_hands(void) {
+    u32 h;
+    if (playing < 0 || ++playing >= taped[slot] + 30) {         /* half a second between rounds */
+        playing = 0;
+        slot = slot_to_play();
+#ifdef TRACE
+        fprintf(stderr, "SLOT %d of %d frames picture %d\n", (int)slot + 1, (int)taped[slot], (int)hw_frame);
+#endif
+        if (IS(O_DRILL) == X_PUNISH) {
+            drill_begin();
+        }
+    }
+    h = playing < taped[slot] ? tape[slot][playing] : 0;
+    return dummy_right() ? h : turned(h);
+}
+
+/* ---- the counter: the dummy does a thing as soon as a stun is over */
+
+#define COUNTER_AFTER 4         /* pictures that it goes on asking once free: the move starts in one of them */
+static struct {
+    s32 stun;                   /* what it is in: a W_, -1 none */
+    s32 left;                   /* pictures to go on once free */
+    s32 tape;                   /* the recording is being played for it */
+} counter;
+
+/* the command slot of the nth special that the dummy has, -1 none */
+static s32 special_slot(s32 n) {
+    s32 i;
+    for (i = CMD_SP_GROUND; i < CMD_SA_AIR; i++) {
+        if (plw[1].cp->waza_flag[i] != -1 && (plw[1].cp->btix[i] & CMD_BT_INDEX) != CMD_BT_NONE && !n--) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static s32 counter_slot(void) {
+    s32 c = IS(O_COUNTER), i;
+    if (c == C_SUPER) {
+        i = plw[1].sa->nmsa_g_ix ? plw[1].sa->nmsa_g_ix : plw[1].sa->exsa_g_ix;     /* one blow, or a state */
+        return i && i <= CMD_SP_GROUND ? i : -1;
+    }
+    return c >= C_SPECIAL && c < C_SUPER ? special_slot(c - C_SPECIAL) : -1;
+}
+
+/* the command of a slot in the numbers of a keypad, looking to the right, and its button: "236 P" */
+static void command_name(s32 i, char* out) {
+    const s16* r = (const s16*)((intptr_t*)pl_CMD[plw[1].player_number])[i] + CMD_HEAD_WORDS;
+    s32 n = 0, k, ex = plw[1].cp->exdt[i][2] & CMD_EX_BUTTON;
+    for (k = 0; k < 8 && n < 10 && r[0] != CMD_END; k++, r += 4) {
+        s32 lv = r[3] & CMD_LV_MASK;
+        char d = '5' + (lv & CMD_LV_FORWARD ? 1 : lv & CMD_LV_BACK ? -1 : 0) + (lv & CMD_LV_UP ? 3 : lv & CMD_LV_DOWN ? -3 : 0);
+        if (r[0] == 2) {                        /* a charge */
+            out[n++] = '[';
+            out[n++] = d;
+            out[n++] = ']';
+        } else if (r[0] == 7) {                 /* all the way round */
+            memcpy(out + n, "360", 3);
+            n += 3;
+        } else if (r[0] == 5) {                 /* a button again and again */
+            memcpy(out + n, "XXXXX", 5);
+            n += 5;
+        } else if (lv) {
+            out[n++] = d;
+        }
+    }
+    out[n++] = ' ';
+    out[n++] = ex >= CMD_EX_LK ? 'K' : 'P';
+    out[n] = 0;
+}
+
+/* after the hits of a frame: what the dummy is in, and the special that it wants is kept as entered */
+static void counter_watch(void) {
+    PLW* d = &plw[1];
+    s32 rno = d->wu.routine_no[1], n = d->wu.routine_no[2], now = -1, i;
+    if (!IS(O_COUNTER) || IS(O_DRILL) || recording || IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD) {
+        counter.stun = -1;
+        counter.left = counter.tape = 0;
+        return;
+    }
+    if (rno == PLAYER_CAUGHT) {
+        now = W_RISE;
+    } else if (rno == PLAYER_DAMAGE && !track[1].free) {
+        now = n >= 4 && n <= 7 ? W_GUARD : n >= DAMAGE_AIR ? W_RISE : W_HIT;
+    }
+    if (now >= 0) {
+        counter.stun = counter.stun == W_RISE ? W_RISE : now;
+        counter.left = counter.tape = 0;
+    } else if (counter.stun >= 0) {
+        if (IS(O_WHEN) == W_ANY || IS(O_WHEN) == counter.stun) {
+            if (IS(O_COUNTER) == C_PLAY) {
+                counter.tape = taped[slot = slot_to_play()] > 0;
+                playing = -1;
+            } else {
+                counter.left = COUNTER_AFTER;
+            }
+#ifdef TRACE
+            fprintf(stderr, "COUNTER %d after %d picture %d\n", (int)IS(O_COUNTER), (int)counter.stun, (int)hw_frame);
+#endif
+        }
+        counter.stun = -1;
+    } else if (counter.left) {
+        counter.left--;
+    }
+#ifdef TRACE
+    {
+        static s32 watch, was;
+        watch = counter.left == COUNTER_AFTER ? 12 : watch ? watch - 1 : 0;
+        if ((watch || playing >= 0) && was != (rno << 8 | n)) {
+            fprintf(stderr, "DUMMY does %d/%d slot %d playing %d/%d picture %d\n", (int)rno, (int)n, (int)counter_slot(), (int)playing, (int)slot, (int)hw_frame);
+        }
+        was = rno << 8 | n;
+    }
+#endif
+    i = counter_slot();
+    if (i >= 0 && (counter.left || (counter.stun >= 0 && (IS(O_WHEN) == W_ANY || IS(O_WHEN) == counter.stun)))) {
+        d->cp->waza_flag[i] = d->cp->reset[i] > 1 ? d->cp->reset[i] : CMD_RESET;
+    }
+}
+
+/* the buttons of the counter, or -1: the dummy does what it was doing */
+static s32 counter_hands(void) {
+    s32 c = IS(O_COUNTER), armed = counter.left || (counter.stun >= 0 && (IS(O_WHEN) == W_ANY || IS(O_WHEN) == counter.stun)), i;
+    if (counter.tape) {
+        u32 h;
+        if (playing + 1 >= taped[slot]) {
+            counter.tape = 0;
+            return -1;
+        }
+        playing++;
+        h = tape[slot][playing];
+        return dummy_right() ? h : turned(h);
+    }
+    if (!armed || c == C_PLAY) {
+        return -1;
+    }
+    if (c == C_JUMP) {
+        return 1;
+    }
+    if (c == C_THROW) {
+        return ticks & 1 ? PAD_LP | PAD_LK : 0;
+    }
+    if (c == C_LOW) {
+        return ticks & 1 ? 2 | PAD_LK : 2;
+    }
+    i = counter_slot();
+    if (i < 0) {
+        return -1;
+    }
+    /* a button that goes down or up every picture: whichever the move takes, there is one on its first free picture */
+    return ticks & 1 ? cmdshot_conv_tbl[plw[1].cp->exdt[i][2] & CMD_EX_BUTTON] & PAD_SHOTS : 0;
 }
 
 static u32 dummy_hands(u32 pad2) {
@@ -1286,6 +1629,12 @@ static u32 dummy_hands(u32 pad2) {
             return 0;
         }
     }
+    if (!IS(O_DRILL) && IS(O_DUMMY) != D_PAD) {
+        s32 c = counter_hands();
+        if (c >= 0) {
+            return c;
+        }
+    }
     switch (IS(O_DUMMY)) {
     case D_CROUCH:
         h = 2;
@@ -1296,13 +1645,8 @@ static u32 dummy_hands(u32 pad2) {
     case D_PAD:
         return pad2;
     case D_PLAY:
-        if (taped) {
-            playing = (playing + 1) % (taped + 30);     /* half a second between rounds */
-            if (playing == 0 && IS(O_DRILL) == X_PUNISH) {
-                drill_begin();
-            }
-            h = playing < taped ? tape[playing] : 0;
-            h = dummy_right() ? h : turned(h);
+        if (taped[slot_to_record()] || IS(O_SLOT) == SLOTS) {
+            h = tape_hands();
         }
         break;
     }
@@ -1410,7 +1754,8 @@ static void menu_frame(u32 down) {
             return;
         case O_RECORD:
             recording = 1;
-            taped = 0;
+            slot = slot_to_record();
+            taped[slot] = 0;
             menu_open = 0;
             return;
         case O_CENTER:
@@ -1727,11 +2072,11 @@ void train_controls(u16* io) {
                 mine = 0;
             }
             if (recording) {            /* the first pad has player 2 */
-                if (mine || taped) {
-                    tape[taped++] = dummy_right() ? mine : turned(mine);
+                if (mine || taped[slot]) {
+                    tape[slot][taped[slot]++] = dummy_right() ? mine : turned(mine);
                 }
                 p[1] = mine;
-                if (taped == TAPE) {
+                if (taped[slot] == TAPE) {
                     recording = 0;
                     IS(O_DUMMY) = D_PLAY;
                     playing = -1;
@@ -1800,6 +2145,9 @@ void train_controls(u16* io) {
         recording = aside = 0;
         spot.held = restoring = kept_life[0] = kept_life[1] = 0;
         memset(&red, 0, sizeof(red));
+        memset(&help, 0, sizeof(help));
+        memset(&counter, 0, sizeof(counter));
+        counter.stun = -1;
         memset(&m37, 0, sizeof(m37));
         memset(&hc, 0, sizeof(hc));
         memset(&drill, 0, sizeof(drill));
@@ -2225,7 +2573,16 @@ static void menu_draw(void) {
     fill(38, EVENT ? 8 : 1, 346, EVENT ? 150 : 223, 0xE0B040);
     fill(39, EVENT ? 9 : 2, 345, EVENT ? 149 : 222, 0x101828);
     text(surv.on ? "SURVIVAL" : EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", surv.on ? 168 : 150, EVENT ? 12 : 3, YELLOW);
-    for (n = 0; n < ROWS; n++, y += pitch) {
+    static s32 top;
+    s32 lines = EVENT ? ROWS : ROWS < 25 ? ROWS : 25;
+    top = EVENT || cursor < top ? (EVENT ? 0 : cursor) : cursor >= top + lines ? cursor - lines + 1 : top;
+    if (top) {
+        text("^", 336, 13, YELLOW);
+    }
+    if (top + lines < ROWS) {
+        text("v", 336, y + pitch * (lines - 1), YELLOW);
+    }
+    for (n = top; n < top + lines; n++, y += pitch) {
         s32 i = ROW(n);
         u32 rgb = n == cursor ? WHITE : GREY;
         if (n == cursor) {
@@ -2255,6 +2612,24 @@ static void menu_draw(void) {
 #endif
             text(IS(i) > TUNES + EXTRA_TUNED ? more_tunes[IS(i) - TUNES - EXTRA_TUNED - 1] :
                  IS(i) ? tunes[IS(i) - 1].name : "LA DEL ESCENARIO", 200, y, rgb);
+        } else if (i == O_SLOT) {
+            s32 x = text(option[i].names[IS(i)], 200, y, rgb);
+            if (IS(i) < SLOTS) {
+                if (taped[IS(i)]) {
+                    text("S)", number((taped[IS(i)] + 59) / 60, text(" (", x, y, rgb), y, rgb, 0), y, rgb);
+                } else {
+                    text(" (VACIO)", x, y, rgb);
+                }
+            }
+        } else if (i == O_COUNTER && IS(i) >= C_SPECIAL && IS(i) <= C_SUPER) {
+            s32 x = text(option[i].names[IS(i)], 200, y, rgb), k = counter_slot();
+            char name[16];
+            if (k >= 0) {
+                command_name(k, name);
+                text(name, x + 8, y, YELLOW);
+            } else {
+                text("NO TIENE", x + 8, y, GREY);
+            }
         } else if (option[i].names) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
@@ -2315,9 +2690,19 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     if (IS(O_DATA)) {
         data_draw();
     }
+    if (IS(O_HELP) && !IS(O_DRILL)) {
+        help_draw();
+    }
+    if (IS(O_CHARGE) && !IS(O_DRILL)) {
+        charge_draw();
+    }
+    if (IS(O_DIST)) {
+        distance_draw();
+    }
     if (recording) {
         s32 x = text("GRABANDO AL RIVAL ", 122, 46, 0xFF5040);
-        number((TAPE - taped) / 60, x, 46, WHITE, 0);
+        number((TAPE - taped[slot]) / 60, x, 46, WHITE, 0);
+        number(slot + 1, text("EN ", x + 24, 46, 0xFF5040), 46, WHITE, 0);
     }
     if (menu_open) {
         menu_draw();
