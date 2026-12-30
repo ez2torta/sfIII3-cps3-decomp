@@ -93,6 +93,10 @@ El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú:
   parries y los intentos completos seguidos.
 - **Hit confirm:** con cualquier personaje. Haz un golpe normal; si entra, tira la súper, y si lo bloquea, no. El rival
   decide al azar en cada intento si bloquea. Cuenta los aciertos y los seguidos. Puede estar parado, agachado o saltando.
+- **Antiaéreo:** el rival salta hacia ti y patea al bajar; hay que pegarle mientras está en el aire.
+- **Castigo:** KEN, RYU o AKUMA de rival tiran un shoryuken: bloquéalo y pégale antes de que se recupere. Con otros rivales,
+  graba tú un ataque suyo.
+- **Escapar agarres:** el rival se acerca y agarra; aprieta golpe débil y patada débil juntos.
 - **Otros:** avanzar un cuadro, escenario, música, extras de 2nd Impact.
 
 Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo que cada peleador estaba haciendo.
@@ -102,6 +106,8 @@ Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo q
 Peleas entre dos controles o contra la CPU, eligiendo escenario (también al azar), música y rounds, con revancha o vuelta
 a la selección. "PAUSA EN PELEA: NO" pide mantener Start 2 segundos, para que nadie pause sin querer. Los escenarios y la
 música de 2nd Impact se pueden quitar de las listas.
+
+En la lista de música están además los otros 12 temas de 2nd Impact, como "2I TEMA 1" a "2I TEMA 12": falta ponerles nombre.
 
 Escenarios de 2nd Impact: San Francisco, Hong Kong, Londres, palacio rojo, aguas termales y barco pirata. No tienen
 animaciones propias.
@@ -129,7 +135,6 @@ usa: [`game/README.md`](game/README.md), "How it is checked".
 - Probado en una Dreamcast real en TV a 240p. En las pruebas con el medidor del 29-12-2026 (unos 20 minutos de pelea en
   total), se repitieron unas 2 de cada 10.000 imágenes y ninguna esperó al disco.
 - Lo demás (otros cables, armar en otro computador, muchas combinaciones de opciones) está menos probado.
-- La cámara puede quedar un poco corrida después de cargar una situación.
 - Con algunas parejas al terminar el tiempo puede haber una breve espera al disco.
 - Cinco parejas con Urien, con música de 2nd Impact en Londres o el palacio, pueden empezar tarde algunas voces.
 

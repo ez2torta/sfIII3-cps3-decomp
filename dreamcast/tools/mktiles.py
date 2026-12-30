@@ -41,6 +41,8 @@ gfx, out = Gfx(sys.argv[1]), Path(sys.argv[2])
 # the stages of 2nd Impact to bring: its number, the name in the menu, and whose stage the rest of the game takes it for (the music)
 SECOND_IMPACT = ((12, "SAN FRANCISCO", "PL_KEN"), (3, "HONG KONG", "PL_YUN"), (4, "LONDRES", "PL_DUDLEY"), (11, "PALACIO ROJO", "PL_YUN"),
                  (2, "AGUAS TERMALES", "PL_RYU"), (6, "BARCO PIRATA", "PL_ELENA"))
+# the tunes of its other stages, without them: by their stage's number there. train.c numbers them in this order
+SECOND_TUNES = (0, 1, 5, 7, 8, 9, 10, 13, 14, 15, 16, 17)
 
 
 def second_impact(path, page):
@@ -102,6 +104,12 @@ def second_impact(path, page):
             stages.append((page, pages, size, line))
             data += first + bytes(PAGE - len(first)) + block + bytes(PAGE - len(block)) + tiles
             page += pages
+        tune_page = page                            # a page each
+        for n in SECOND_TUNES:
+            block, used = tunes.stage(n)
+            sets.append(used)
+            data += block + bytes(PAGE - len(block))
+            page += 1
         rows = []
         for n, here in tunes.number.items():            # in the order of here
             start, loop, end, pitch = tunes.row(n)
@@ -111,12 +119,12 @@ def second_impact(path, page):
             data += bytes(-len(data) % 4)
             rows.append(f"    [{here}] = {{ {start + move:#x}, {loop + move:#x}, {end + move:#x}, {pitch} }},")
         data += bytes(-len(data) % PAGE)
-    return data, stages, rows, sets
+    return data, stages, rows, sets, tune_page
 
 
-extra, extras, rows, sets = b"", [], [], []
+extra, extras, rows, sets, tune_page = b"", [], [], [], 0
 if len(sys.argv) > 3:
-    extra, extras, rows, sets = second_impact(sys.argv[3], ROM_PAGES)
+    extra, extras, rows, sets, tune_page = second_impact(sys.argv[3], ROM_PAGES)
     gfx.rom += extra
     ROM_PAGES += len(extra) // PAGE
     STAGES += len(extras)
@@ -394,6 +402,7 @@ for g in range(GROUPS):
 h += ["};", "#endif", ""]
 (out / "packed.h").write_text("\n".join(h))
 h = ["/* made by ../tools/mktiles.py: the stages of 2nd Impact, if its ROM was there */", f"#define EXTRA_STAGES {len(extras)}"]
+h += [f"#define EXTRA_TUNES {len(sets) - len(extras)}", f"#define EXTRA_TUNE_PAGE {tune_page}"]
 h += ["#define EXTRA_PAGES " + " ".join(f"{{ (const u16[]){{ {p}, {n}, 0 }}, (const u16[]){{ {extratune.CODE + i}, 0 }} }}," for i, (p, n, _, _) in enumerate(extras))]
 h += ["#ifdef EXTRA_DATA", "static const EXTRA extras[] = {"] + [l for e in extras for l in e[3]] + ["};", "#endif"]
 (out / "extra.h").write_text("\n".join(h) + "\n")

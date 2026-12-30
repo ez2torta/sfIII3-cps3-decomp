@@ -28,7 +28,7 @@ enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
 enum { P_NO, P_ALL, P_CHANCE, P_RED };
-enum { X_NONE, X_RED, X_M37, X_CONFIRM };           /* the drills */
+enum { X_NONE, X_RED, X_M37, X_CONFIRM, X_AIRBORNE, X_PUNISH, X_THROW };           /* the drills */
 
 static const char* const no_yes[] = { "NO", "SI", 0 };
 static const char* const boxes_of[] = { "NO", "GOLPES", "TODAS", 0 };
@@ -36,7 +36,7 @@ static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
 static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
 static const char* const guard_of[] = { "NO", "SIEMPRE", "TRAS EL PRIMER GOLPE", "AL AZAR", 0 };
 static const char* const parry_of[] = { "NO", "SIEMPRE", "AL AZAR", "ROJO: BLOQUEA Y PARRY", 0 };
-static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", "HIT CONFIRM", 0 };
+static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", "HIT CONFIRM", "ANTIAEREO", "CASTIGO", "ESCAPAR AGARRES", 0 };
 static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
@@ -85,6 +85,7 @@ static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTE
 #define ROW(n) ((EVENT ? rows_event : rows_train)[n])
 #define IS(o) (option[o].value)
 #define SECOND (IS(O_SECOND) ? EXTRA_STAGES : 0)
+#define MORE_TUNES (IS(O_SECOND) ? EXTRA_TUNES : 0)     /* and of its tunes whose stages are not here */
 #define STAGES 21               /* 0: the game's choice; then stage + 1; then those of 2nd Impact */
 #define AT_RANDOM (-1)          /* the event only: one of them, drawn at each player select */
 
@@ -131,6 +132,16 @@ static const struct { const char* name; u8 code, count; } tunes[] = {
     { "MAKOTO", 22, 2 }, { "Q", 40, 2 }, { "REMY", 34, 2 }, { "GILL", 38, 2 }, { "BONUS DEL AUTO", 42, 1 }, { "BONUS DE SEAN", 43, 1 },
 };
 #define TUNES ((s32)(sizeof(tunes) / sizeof(*tunes)))
+/* the last in the list, by number: which fighter's each one is has not been told */
+static const char* const more_tunes[] = { "2I TEMA 1", "2I TEMA 2", "2I TEMA 3", "2I TEMA 4", "2I TEMA 5", "2I TEMA 6",
+                                          "2I TEMA 7", "2I TEMA 8", "2I TEMA 9", "2I TEMA 10", "2I TEMA 11", "2I TEMA 12" };
+
+#if EXTRA_STAGES
+/* the page of a tune of 2nd Impact: those of the stages are beside them, the others one after another */
+static u16 tune_page(u32 n) {
+    return n < EXTRA_STAGES ? extras[n].page + 1 : EXTRA_TUNE_PAGE + n - EXTRA_STAGES;
+}
+#endif
 
 /* the music chosen for the match, if any: its codes, and the page of the disc that it needs besides the samples. 0: the stage's */
 s32 train_music(u16* codes, u16* page) {
@@ -139,7 +150,7 @@ s32 train_music(u16* codes, u16* page) {
     if (n > TUNES) {
         codes[0] = CODE + n - TUNES - 1;
 #if EXTRA_STAGES
-        page[0] = extras[n - TUNES - 1].page + 1;
+        page[0] = tune_page(n - TUNES - 1);
 #endif
     } else if (n) {
         codes[0] = tunes[n - 1].code;
@@ -176,7 +187,7 @@ const u8* extra_sequence(u32 code) {
     for (i = 0; i < 16; i++) {          /* a track may not choose its bank: its first (see extratune.py) */
         bgm_voice[i].instrument_bank = FIRST_BANK;
     }
-    memcpy(tune, video_page(extras[code - CODE].page + 1), sizeof(tune));
+    memcpy(tune, video_page(tune_page(code - CODE)), sizeof(tune));
     for (i = 0; i < 4; i++) {
         banks[FIRST_BANK + i] = tune + at[i];
     }
@@ -577,7 +588,7 @@ static void dummy_defend(void) {
     } else if (was_hit) {
         was_hit--;
     }
-    if (!a || IS(O_DRILL) == X_M37 || (IS(O_DRILL) != X_CONFIRM && (IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD))) {
+    if (!a || IS(O_DRILL) == X_M37 || IS(O_DRILL) >= X_AIRBORNE || (IS(O_DRILL) != X_CONFIRM && (IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD))) {
         return;
     }
     if (a->attack_num != luck_of) {
@@ -1003,6 +1014,162 @@ static void hc_draw(void) {
     number(hc.tries, text(" DE ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
 }
 
+/* ---- three drills in which the dummy acts by itself and pad 1 answers: against a jump in, against a move that leaves it open,
+ * and against throws */
+enum { Q_WAIT, Q_WIN, Q_LOST, Q_GUARDED, Q_MISSED, Q_EARLY };
+static struct {
+    s32 open, t, pause, after;          /* a try is under way; pictures of it; the dummy's wait; pictures since its end */
+    s32 life, other, stop[2], swung, was_open, caught;
+    s32 result, row, best, good, tries;
+} drill;
+
+static void drill_say(s32 result) {
+    drill.result = result;
+    drill.open = drill.after = 0;
+    drill.tries++;
+    if (result == Q_WIN) {
+        drill.good++;
+        drill.row++;
+        drill.best = drill.row > drill.best ? drill.row : drill.best;
+    } else {
+        drill.row = 0;
+    }
+#ifdef TRACE
+    fprintf(stderr, "DRILL %d result %d good %d of %d picture %d\n", (int)IS(O_DRILL), (int)result, (int)drill.good, (int)drill.tries, (int)hw_frame);
+#endif
+}
+
+/* whether a blow has just reached fighter p, and if it met the guard */
+static s32 reached(s32 p, s32* guarded) {
+    PLW* w = &plw[p];
+    s32 n = w->wu.routine_no[2];
+    *guarded = n >= 4 && n <= 7;
+    return w->wu.routine_no[1] == PLAYER_DAMAGE && w->wu.dm_stop != 0 && w->wu.dm_stop != drill.stop[p];
+}
+
+static void drill_watch(s32 after) {
+    s32 mine, theirs, mine_guarded, theirs_guarded, p;
+    if (!after) {
+        for (p = 0; p < 2; p++) {
+            drill.stop[p] = plw[p].wu.dm_stop;
+        }
+        /* the dummy's move has had its chance to hit and it is not yet itself again */
+        drill.swung |= drill.open && can_hit(&plw[1].wu);
+        drill.was_open = drill.swung && !can_hit(&plw[1].wu);
+        return;
+    }
+    if (!drill.open) {
+        return;
+    }
+    mine = reached(0, &mine_guarded);
+    theirs = reached(1, &theirs_guarded);
+    drill.t++;
+    switch (IS(O_DRILL)) {
+    case X_AIRBORNE:
+        if (mine) {
+            drill_say(mine_guarded ? Q_GUARDED : Q_LOST);
+        } else if (theirs && !theirs_guarded) {
+            drill_say(Q_WIN);           /* in the air, or as it lands */
+        } else if (drill.t > 20 && plw[1].wu.xyz[1].disp.pos <= 0 && ++drill.other > 6) {
+            drill_say(Q_MISSED);
+        }
+        break;
+    case X_PUNISH:
+        if (mine && !mine_guarded) {
+            drill_say(Q_LOST);
+        } else if (theirs && !theirs_guarded) {
+            drill_say(drill.was_open ? Q_WIN : Q_EARLY);
+        } else if (drill.t > 20 && plw[1].wu.routine_no[1] == PLAYER_NORMAL && plw[1].wu.xyz[1].disp.pos <= 0) {
+            drill_say(Q_MISSED);        /* it may act again */
+        }
+        break;
+    case X_THROW:
+        if (plw[0].wu.routine_no[1] == PLAYER_CAUGHT) {
+            drill.caught = 1;
+        }
+        if (drill.caught) {
+            if (plw[0].wu.vital_new < drill.life) {
+                drill_say(Q_LOST);
+            } else if (plw[0].wu.routine_no[1] != PLAYER_CAUGHT && ++drill.other > 20) {
+                drill_say(Q_WIN);
+            }
+        } else if (theirs && !theirs_guarded) {
+            drill_say(Q_WIN);           /* stopped before it took hold */
+        } else if (drill.t > 45) {
+            drill.open = 0;             /* out of reach: not a try */
+        }
+        break;
+    }
+}
+
+static void drill_begin(void) {
+    drill.open = 1;
+    drill.t = drill.other = drill.caught = drill.swung = 0;
+    drill.life = plw[0].wu.vital_new;
+}
+
+/* the move that the dummy of the punishing drill does by itself */
+static s32 drill_has_move(void) {
+    return My_char[1] == KEN || My_char[1] == 2 || My_char[1] == 14;   /* Ken, Ryu, Akuma */
+}
+
+static u32 drill_hands(void) {
+    s32 far = plw[1].wu.xyz[0].disp.pos - plw[0].wu.xyz[0].disp.pos, kind = IS(O_DRILL), reach, t;
+    u32 toward = far > 0 ? 4 : 8;
+    s32 free = plw[1].wu.routine_no[1] == PLAYER_NORMAL && track[0].free && track[1].free && plw[1].wu.xyz[1].disp.pos <= 0;
+    far = far > 0 ? far : -far;
+    reach = kind == X_AIRBORNE ? 150 : kind == X_PUNISH ? 64 : 56;
+    if (!drill.open) {
+        drill.after++;
+        if (!free || drill.after < 40) {
+            drill.pause = 0;
+            return 0;
+        }
+        if (far > reach && (kind != X_THROW || far > reach + 8)) {
+            return toward;
+        }
+        if (kind == X_AIRBORNE && far < reach - 24 && drill.after < 130) {     /* too close: it would jump over */
+            return toward ^ 0xC;
+        }
+        if (drill.pause == 0) {
+            drill.pause = drill.after + 10 + chance(90);
+        }
+        if (drill.after < drill.pause) {
+            return 0;
+        }
+        drill_begin();
+    }
+    t = drill.t;
+    switch (kind) {
+    case X_AIRBORNE:                    /* jumps forward and kicks on the way down */
+        return t < 5 ? 1 | toward : t >= 30 && t < 34 ? 0x400 : 0;
+    case X_PUNISH:                      /* a rising punch */
+        return t < 3 ? toward : t < 6 ? 2 : t < 9 ? 2 | toward | PAD_HP : 0;
+    default:                            /* walks in and throws */
+        return t < 3 ? toward : t < 6 ? PAD_LP | PAD_LK : 0;
+    }
+}
+
+static void drill_draw(void) {
+    static const struct { const char* ask; const char* win; const char* lost; const char* guarded; const char* missed; const char* early; } said[3] = {
+        { "PEGALE MIENTRAS ESTA EN EL AIRE", "ANTIAEREO!", "TE PEGO EN EL SALTO", "SOLO BLOQUEASTE", "CAYO SIN CASTIGO", "" },
+        { "BLOQUEA Y CASTIGA ANTES DE QUE SE RECUPERE", "CASTIGADO!", "TE PEGO", "", "TARDE: YA SE RECUPERO", "LE GANASTE DE MANO, NO FUE CASTIGO" },
+        { "GOLPE BAJO Y DEBIL JUNTOS PARA ESCAPAR", "ESCAPASTE!", "TE AGARRO", "", "", "" },
+    };
+    s32 kind = IS(O_DRILL) - X_AIRBORNE, x;
+    const char* word = drill.result == Q_WIN ? said[kind].win : drill.result == Q_LOST ? said[kind].lost : drill.result == Q_GUARDED ? said[kind].guarded :
+                       drill.result == Q_MISSED ? said[kind].missed : drill.result == Q_EARLY ? said[kind].early : said[kind].ask;
+    u32 rgb = drill.result == Q_WIN ? 0x60FF60 : drill.result == Q_WAIT ? 0xFFFFFF : drill.result == Q_LOST ? 0xFF7060 : 0xFFD040;
+    if (kind == X_PUNISH - X_AIRBORNE && !drill_has_move() && IS(O_DUMMY) == D_STAND) {
+        word = "GRABA UN ATAQUE DEL RIVAL (O ELIGE A KEN)";
+    }
+    text(word, 192 - (s32)strlen(word) * 3, 38, rgb);
+    x = number(drill.row, text("SEGUIDOS ", 84, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    x = number(drill.best, text("  MEJOR ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    x = number(drill.good, text("  BIEN ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    number(drill.tries, text(" DE ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+}
+
 void train_hits(s32 after) {
     s32 p;
     if (EVENT) {
@@ -1022,6 +1189,9 @@ void train_hits(s32 after) {
     }
     if (IS(O_DRILL) == X_CONFIRM && !recording) {
         hc_watch(after);
+    }
+    if (IS(O_DRILL) >= X_AIRBORNE && !recording) {
+        drill_watch(after);
     }
     if (after) {
         dummy_restore();
@@ -1091,6 +1261,14 @@ static u32 dummy_hands(u32 pad2) {
     if (IS(O_DRILL) == X_CONFIRM && IS(O_DUMMY) >= D_CPU) {
         return 0;               /* the drill's dummy stands, crouches or jumps */
     }
+    if (IS(O_DRILL) >= X_AIRBORNE) {
+        if (IS(O_DRILL) != X_PUNISH || (drill_has_move() && IS(O_DUMMY) != D_PLAY)) {
+            return drill_hands();
+        }
+        if (IS(O_DUMMY) != D_PLAY) {
+            return 0;
+        }
+    }
     switch (IS(O_DUMMY)) {
     case D_CROUCH:
         h = 2;
@@ -1103,6 +1281,9 @@ static u32 dummy_hands(u32 pad2) {
     case D_PLAY:
         if (taped) {
             playing = (playing + 1) % (taped + 30);     /* half a second between rounds */
+            if (playing == 0 && IS(O_DRILL) == X_PUNISH) {
+                drill_begin();
+            }
             h = playing < taped ? tape[playing] : 0;
             h = dummy_right() ? h : turned(h);
         }
@@ -1123,8 +1304,8 @@ static void places(s32 a, s32 b) {
 }
 
 /* A situation: where the two and the camera are, life, super art and stun; not what they are doing. Loaded, the fighters are held
- * in their places until the camera has arrived, and the pads wait */
-#define RESTORE_TIME 180
+ * in their places and the camera in its own for a moment, and the pads wait. The other layers follow from the camera by themselves */
+#define RESTORE_TIME 16
 static struct {
     s32 held, camera, x[2], life[2], store[2], gauge[2], stun[2];
 } spot;
@@ -1160,6 +1341,7 @@ static void situation_restore(void) {
         return;
     }
     places(spot.x[0], spot.x[1]);
+    bg_w.bgw[1].wxy[0].disp.pos = bg_w.bgw[1].xy[0].disp.pos = spot.camera;
     for (p = 0; p < 2; p++) {
         plw[p].wu.vital_new = spot.life[p];
         super_arts[p].store = spot.store[p];
@@ -1167,7 +1349,7 @@ static void situation_restore(void) {
         piyori_type[p].now.timer = spot.stun[p];
         sa_gauge_flash[p] |= 1;
     }
-    restoring = bg_w.bgw[1].wxy[0].disp.pos == spot.camera ? 0 : restoring - 1;
+    restoring--;
 #ifdef TRACE
     if (!restoring) {
         fprintf(stderr, "SITUATION loaded: stun %d %d picture %d camera %d/%d x %d/%d %d/%d\n", (int)piyori_type[0].now.timer, (int)piyori_type[1].now.timer, (int)hw_frame, bg_w.bgw[1].wxy[0].disp.pos, spot.camera,
@@ -1253,7 +1435,8 @@ static void menu_frame(u32 down) {
         n = STAGES + SECOND + 1 - low;
         IS(o) = (IS(o) - low + n + step) % n + low;
     } else if (o == O_MUSIC) {
-        IS(o) = (IS(o) + TUNES + SECOND + 1 + step) % (TUNES + SECOND + 1);
+        n = TUNES + SECOND + MORE_TUNES + 1;
+        IS(o) = (IS(o) + n + step) % n;
     } else if (option[o].names) {
         for (n = 0; option[o].names[n]; n++) {
         }
@@ -1527,6 +1710,7 @@ void train_controls(u16* io) {
         memset(&red, 0, sizeof(red));
         memset(&m37, 0, sizeof(m37));
         memset(&hc, 0, sizeof(hc));
+        memset(&drill, 0, sizeof(drill));
         hc_block = 0;
         menu_open &= EVENT;
         track[0].free = track[1].free = 0;
@@ -1965,11 +2149,12 @@ static void menu_draw(void) {
             }
         } else if (i == O_MUSIC) {
 #if EXTRA_STAGES
-            if (IS(i) > TUNES) {
+            if (IS(i) > TUNES && IS(i) <= TUNES + EXTRA_STAGES) {
                 text(extras[IS(i) - TUNES - 1].name, 200, y, rgb);
             } else
 #endif
-            text(IS(i) ? tunes[IS(i) - 1].name : "LA DEL ESCENARIO", 200, y, rgb);
+            text(IS(i) > TUNES + EXTRA_STAGES ? more_tunes[IS(i) - TUNES - EXTRA_STAGES - 1] :
+                 IS(i) ? tunes[IS(i) - 1].name : "LA DEL ESCENARIO", 200, y, rgb);
         } else if (option[i].names) {
             text(option[i].names[IS(i)], 200, y, rgb);
         }
@@ -1996,6 +2181,9 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     }
     if (IS(O_BOXES)) {
         boxes_draw(zoom_x, zoom_y);
+    }
+    if (IS(O_DRILL) >= X_AIRBORNE && !menu_open) {
+        drill_draw();
     }
     if (IS(O_DRILL) == X_CONFIRM && !menu_open) {
         hc_draw();

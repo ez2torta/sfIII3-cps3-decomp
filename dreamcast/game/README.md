@@ -115,8 +115,12 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   after a hit it guards what comes once it has recovered, so a late super art is blocked. The super art is seen in `sa->ok`
   turning -1. A try ends when the super art arrives, or with both free for 12 pictures; one done within 90 pictures of that is
   still counted as late. Any fighter and super art; the gauges are kept full.
+- "ANTIAEREO", "CASTIGO", "ESCAPAR AGARRES" (`drill_watch`, `drill_hands`): the dummy acts after a wait drawn each time. A jump
+  in is a win if it takes a blow before it lands without having hit; a punish is a blow that arrives after its move could hit
+  and before it is itself again (one that arrives earlier is said apart); a throw is escaped if pad 1 is let go with its life
+  whole.
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
-  are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
+  are doing, for which the whole memory of the game would be needed. Loading holds them there, and the camera in its place, for a moment; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.
 - The judges of a tied round (`judges_gate` in `load.c`): the word "JUDGEMENT" and their cards are read with the fight, the
   rest while the screen is black before they come on, which stays black until it is in. Nothing is read ahead after that.
@@ -136,6 +140,8 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   stage; `train.c` copies it to memory and gives it when the game asks for the stage's music. The samples come after the stages in
   `gfx.bin`, with numbers from 733 on. A tune needs 362 to 509 KB of sound RAM, against 265 at most here, so more pairs use the store;
   five pairs with Urien in London and the palace are up to 42 KB over even so, and a few of their voices may start late.
+- The tunes of its other stages come too (`SECOND_TUNES`), a page each at `EXTRA_TUNE_PAGE`, without names: "2I TEMA n" in the
+  menu, in that order.
 - Main RAM is nearly full: the DIAG build stops at the start when the program grows by some 25 KB. That is why the maps are on the disc.
 
 ## Sound
