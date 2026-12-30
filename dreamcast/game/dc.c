@@ -1179,7 +1179,11 @@ void sb_write(u32 channel, u32 reg, u32 value) {
 #ifdef DIAG
     g2_fifo_wait();
     diag.reg++;
-    if ((g2_read_32(0xA0700000 + channel * 0x80 + reg) ^ value) & (reg ? 0xFFFF : 0x7FFF)) diag_bad(&diag.reg_bad);
+    {
+        u32 wrong = (g2_read_32(0xA0700000 + channel * 0x80 + reg) ^ value) & (reg ? 0xFFFF : 0x7FFF);
+        /* the chip takes back the key bit of a sound that does not loop when it is over: that is not an error */
+        if (wrong && !(!reg && wrong == 0x4000 && (value & 0x4000) && !(value & 0x200))) diag_bad(&diag.reg_bad);
+    }
 #endif
 }
 

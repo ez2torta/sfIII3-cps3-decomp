@@ -51,7 +51,7 @@ static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", "HIT C
 static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
-static const char* const stun_of[] = { "NORMAL", "NUNCA", 0 };
+static const char* const stun_of[] = { "NORMAL", "NUNCA", "SE SACUDE", 0 };
 static const char* const foe_of[] = { "CONTROL 2", "CPU", 0 };
 static const char* const pause_of[] = { "NO (START 2 SEG)", "SI", 0 };
 static const char* const rounds_of[] = { "1", "3", "5", "7", 0 };
@@ -387,7 +387,7 @@ void train_hurt(PLW* wk) {
     if (dm >= wk->wu.vital_new) {       /* nobody dies here */
         wk->wu.vital_new = dm + 1;
     }
-    if (IS(O_STUN)) {
+    if (IS(O_STUN) == 1) {
         wk->wu.dm_piyo = 0;
     }
 }
@@ -1273,6 +1273,8 @@ static void help_watch(s32 after) {
 #endif
 }
 
+#define GROUND 0x101828         /* as the menu's */
+
 static void help_draw(void) {
     static const char* const name[KINDS] = { "ADELANTE", "ABAJO", "AIRE", "ANTIAEREO" };
     static const struct { const char* word; u32 rgb; } said[] = {
@@ -1280,6 +1282,7 @@ static void help_draw(void) {
         { "SIN TOQUE", 0xB0B0B0 }, { "NO CONTO", 0xFFD040 },
     };
     s32 k, x, y = 56;
+    fill(126, y - 2, 248, y + KINDS * 8 + (help.result && help.since < 90 ? 9 : 0), GROUND);
     for (k = 0; k < KINDS; k++, y += 8) {
         text(name[k], 128, y, help.now[k] ? WHITE : GREY);
         fill(188, y + 1, 188 + 20 * 3, y + 6, 0x202028);
@@ -1323,6 +1326,7 @@ static void charge_draw(void) {
             }
         }
         if (has) {
+            fill(126, y - 1, 302, y + 8, GROUND);
             text(name[k], 128, y, GREY);
             fill(200, y + 1, 260, y + 6, 0x202028);
             if (charged || loose) {
@@ -1338,6 +1342,7 @@ static void charge_draw(void) {
 
 static void distance_draw(void) {
     s32 d = plw[0].wu.xyz[0].disp.pos - plw[1].wu.xyz[0].disp.pos;
+    fill(154, 45, 238, 54, GROUND);
     number(d < 0 ? -d : d, text("DISTANCIA ", 156, 46, GREY), 46, WHITE, 0);
 }
 
@@ -1629,6 +1634,17 @@ static u32 dummy_hands(u32 pad2) {
             return 0;
         }
     }
+    if (IS(O_STUN) == 2 && IS(O_DUMMY) != D_PAD && d->wu.routine_no[1] == PLAYER_DAMAGE && d->wu.routine_no[2] == DAMAGE_STUN) {
+#ifdef TRACE
+        fprintf(stderr, "STUNNED picture %d\n", (int)hw_frame);
+#endif
+        return ticks & 1 ? 1 | 4 | 0x70 : 2 | 8 | 0x700;       /* a new corner and three new buttons every picture */
+    }
+#ifdef TRACE
+    if (d->wu.routine_no[1] == PLAYER_DAMAGE && d->wu.routine_no[2] == DAMAGE_STUN) {
+        fprintf(stderr, "STUNNED picture %d\n", (int)hw_frame);
+    }
+#endif
     if (!IS(O_DRILL) && IS(O_DUMMY) != D_PAD) {
         s32 c = counter_hands();
         if (c >= 0) {

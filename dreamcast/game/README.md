@@ -108,6 +108,7 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   each blow that arrives, parried and how long before, early, late or no tap.
 - **Charge meter** ("MEDIDOR DE CARGA"): the game's own counters for the down and back charges. **Distance** ("DISTANCIA"):
   between the two fighters' positions, in pixels of the arcade.
+- "MAREO" SE SACUDE: while it is stunned the dummy gives a new lever direction and three new buttons every picture.
 - **Survival** ("Modo": SURVIVAL; `TRAIN_SURVIVAL`): the special event underneath (`train_on` 2) with `surv.on`, one round against the
   CPU. `event_over` keeps the count and picks the next foe, `train_controls` chooses both fighters again after the first fight, and
   the life left plus 48 of 160 is given at the start of the next. A drawn round gives the whole life back. On the PC bench:
