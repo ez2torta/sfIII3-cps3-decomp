@@ -111,6 +111,10 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   try. Complete: `M37_WHOLE` (15) without one. The other dummy options do not apply; both gauges are kept full. The life is not
   left at a pixel, as in the match it is named after: a guarded blow would end the round. At the select the cursors, fighters
   and super arts are given (`m37_give`), and other fighters in a fight are sent there.
+- "EJERCICIO: HIT CONFIRM": a try begins when a blow of pad 1 arrives. The dummy guards it or not as drawn after the try before;
+  after a hit it guards what comes once it has recovered, so a late super art is blocked. The super art is seen in `sa->ok`
+  turning -1. A try ends when the super art arrives, or with both free for 12 pictures; one done within 90 pictures of that is
+  still counted as late. Any fighter and super art; the gauges are kept full.
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
   are doing, for which the whole memory of the game would be needed. Loading holds them there until the camera has arrived; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.

@@ -91,6 +91,8 @@ El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú:
   (SA II); confirma con un golpe cada vez. Ella se acerca, espera un rato que no se puede adivinar y lanza la súper: hay que
   hacer parry a cada golpe (15 desde lejos, 17 de cerca; el último se puede hacer saltando) y después castigar. Cuenta los
   parries y los intentos completos seguidos.
+- **Hit confirm:** con cualquier personaje. Haz un golpe normal; si entra, tira la súper, y si lo bloquea, no. El rival
+  decide al azar en cada intento si bloquea. Cuenta los aciertos y los seguidos. Puede estar parado, agachado o saltando.
 - **Otros:** avanzar un cuadro, escenario, música, extras de 2nd Impact.
 
 Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo que cada peleador estaba haciendo.

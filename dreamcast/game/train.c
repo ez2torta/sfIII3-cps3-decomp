@@ -28,7 +28,7 @@ enum { A_ASK, A_AGAIN, A_SELECT };
 enum { D_STAND, D_CROUCH, D_JUMP, D_CPU, D_PAD, D_PLAY };
 enum { G_NO, G_ALL, G_AFTER, G_CHANCE };
 enum { P_NO, P_ALL, P_CHANCE, P_RED };
-enum { X_NONE, X_RED, X_M37 };           /* the drills */
+enum { X_NONE, X_RED, X_M37, X_CONFIRM };           /* the drills */
 
 static const char* const no_yes[] = { "NO", "SI", 0 };
 static const char* const boxes_of[] = { "NO", "GOLPES", "TODAS", 0 };
@@ -36,7 +36,7 @@ static const char* const history_of[] = { "NO", "1P", "1P Y 2P", 0 };
 static const char* const dummy_of[] = { "PARADO", "AGACHADO", "SALTANDO", "CPU", "CONTROL 2", "GRABACION", 0 };
 static const char* const guard_of[] = { "NO", "SIEMPRE", "TRAS EL PRIMER GOLPE", "AL AZAR", 0 };
 static const char* const parry_of[] = { "NO", "SIEMPRE", "AL AZAR", "ROJO: BLOQUEA Y PARRY", 0 };
-static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", 0 };
+static const char* const drill_of[] = { "NO", "PARRY ROJO", "MOMENTO 37", "HIT CONFIRM", 0 };
 static const char* const rise_of[] = { "NORMAL", "RAPIDA", 0 };
 static const char* const life_of[] = { "100%", "50%", "10%", 0 };
 static const char* const art_of[] = { "NORMAL", "SIEMPRE LLENA", 0 };
@@ -560,6 +560,7 @@ static s16 kept[7];
 static s32 put, luck, was_hit;
 static u16 luck_of;
 static u16 kept_lever;
+static s32 hc_block;                    /* the hit confirm drill: it guards this try */
 
 /* The attack that is about to be looked at, if any, against the dummy: it guards or parries it, whatever it is. The game
  * decides the rest: nothing helps one that is hit, in the air or in a move */
@@ -576,12 +577,16 @@ static void dummy_defend(void) {
     } else if (was_hit) {
         was_hit--;
     }
-    if (!a || IS(O_DRILL) == X_M37 || IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD) {
+    if (!a || IS(O_DRILL) == X_M37 || (IS(O_DRILL) != X_CONFIRM && (IS(O_DUMMY) == D_CPU || IS(O_DUMMY) == D_PAD))) {
         return;
     }
     if (a->attack_num != luck_of) {
         luck_of = a->attack_num;
         luck = chance(2);
+    }
+    if (IS(O_DRILL) == X_CONFIRM) {     /* a super art that comes late meets the guard */
+        guard = hc_block ? G_ALL : G_AFTER;
+        parry = P_NO;
     }
     if (parry == P_RED ? d->guard_chuu != 0 : parry == P_ALL || (parry == P_CHANCE && luck)) {
         for (i = 0; i < 5; i++) {
@@ -898,6 +903,106 @@ static void m37_draw(void) {
     number(m37.best, text("  MAX PARRIES ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
 }
 
+/* ---- the hit confirm drill: a normal blow, and a super art only if it went in. The dummy draws for each try whether it guards */
+enum { C_NONE, C_DONE, C_HELD, C_LATE, C_MISSED, C_NOT, C_WASTED, C_NO_BLOW };
+static struct {
+    s32 open, hit, super;       /* a try is under way; its blow went in; the super art has been done */
+    s32 t, quiet, stop, ok;
+    s32 wait, since;            /* the try before is not over yet; pictures since what was said of it */
+    s32 result, row, best, good, tries;
+} hc;
+
+static void hc_say(s32 result) {
+    hc.result = result;
+    hc.open = 0;
+    hc.wait = 1;                /* what else arrives belongs to it */
+    hc.since = 0;
+    if (result != C_NO_BLOW) {
+        hc.tries++;
+        if (result == C_DONE || result == C_HELD) {
+            hc.good++;
+            hc.row++;
+            hc.best = hc.row > hc.best ? hc.row : hc.best;
+        } else {
+            hc.row = 0;
+        }
+        hc_block = chance(2);
+        was_hit = 0;            /* the next try is not guarded for this one's blow */
+    }
+#ifdef TRACE
+    fprintf(stderr, "CONFIRM %d blocks next %d good %d of %d picture %d\n", (int)result, (int)hc_block, (int)hc.good, (int)hc.tries, (int)hw_frame);
+#endif
+}
+
+static void hc_watch(s32 after) {
+    PLW* d = &plw[1];
+    s32 n = d->wu.routine_no[2], arrived, guarded, started, ok;
+    if (!after) {
+        hc.stop = d->wu.dm_stop;
+        return;
+    }
+    ok = plw[0].sa->ok;
+    started = ok == -1 && hc.ok != -1;
+    hc.ok = ok;
+    arrived = (d->wu.dm_stop != 0 && d->wu.dm_stop != hc.stop && d->wu.routine_no[1] == PLAYER_DAMAGE) || (hc.super && d->wu.routine_no[1] == PLAYER_CAUGHT);
+    guarded = d->wu.routine_no[1] == PLAYER_DAMAGE && n >= 4 && n <= 7;
+    if (!hc.open) {
+        hc.since++;
+        if (hc.wait && ok != -1 && track[0].free && track[1].free) {
+            hc.wait = 0;
+        }
+        if (started) {
+            if (hc.since < 90 && (hc.result == C_NOT || hc.result == C_HELD)) {   /* too late for the blow just judged */
+                if (hc.result == C_HELD) {
+                    hc.good--;
+                    hc.row = 0;
+                }
+                hc.result = hc.result == C_HELD ? C_WASTED : C_LATE;
+                hc.wait = 1;
+#ifdef TRACE
+                fprintf(stderr, "CONFIRM turned %d good %d of %d picture %d\n", (int)hc.result, (int)hc.good, (int)hc.tries, (int)hw_frame);
+#endif
+            } else if (!hc.wait) {
+                hc_say(C_NO_BLOW);
+            }
+        } else if (arrived && ok != -1 && !hc.wait) {
+            hc.open = 1;
+            hc.hit = !guarded;
+            hc.super = hc.t = hc.quiet = 0;
+        }
+        return;
+    }
+    hc.t++;
+    if (started) {
+        hc.super = 1;
+        hc.t = hc.quiet = 0;
+        return;                 /* what arrived in this picture was the blow before it */
+    }
+    if (hc.super && arrived) {
+        hc_say(!hc.hit ? C_WASTED : guarded ? C_LATE : C_DONE);
+        return;
+    }
+    hc.quiet = track[0].free && track[1].free ? hc.quiet + 1 : 0;
+    if (hc.quiet > 12 || hc.t > 300) {
+        hc_say(hc.super ? (hc.hit ? C_MISSED : C_WASTED) : hc.hit ? C_NOT : C_HELD);
+    }
+}
+
+static void hc_draw(void) {
+    static const struct { const char* word; u32 rgb; } said[] = {
+        { "GOLPE NORMAL, Y SUPER SOLO SI ENTRA", 0xFFFFFF }, { "CONFIRMADO!", 0x60FF60 }, { "BIEN: BLOQUEO Y TE LA GUARDASTE", 0x60FF60 },
+        { "TARDE: ALCANZO A BLOQUEAR", 0xFFD040 }, { "LA SUPER NO LLEGO", 0xFFD040 }, { "ENTRO Y NO CONFIRMASTE", 0xFF7060 },
+        { "LA BLOQUEO: REGALASTE LA SUPER", 0xFF7060 }, { "PRIMERO UN GOLPE NORMAL", 0x80C0FF },
+    };
+    const char* word = said[hc.result].word;
+    s32 x;
+    text(word, 192 - (s32)strlen(word) * 3, 38, said[hc.result].rgb);
+    x = number(hc.row, text("SEGUIDOS ", 84, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    x = number(hc.best, text("  MEJOR ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    x = number(hc.good, text("  BIEN ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+    number(hc.tries, text(" DE ", x, 46, 0xB0B0B0), 46, 0xFFFFFF, 0);
+}
+
 void train_hits(s32 after) {
     s32 p;
     if (EVENT) {
@@ -914,6 +1019,9 @@ void train_hits(s32 after) {
     }
     if (IS(O_DRILL) == X_M37 && !recording) {
         m37_watch(after);
+    }
+    if (IS(O_DRILL) == X_CONFIRM && !recording) {
+        hc_watch(after);
     }
     if (after) {
         dummy_restore();
@@ -959,7 +1067,7 @@ static void keep_filled(void) {
         } else {
             hurt[p].quiet = 0;
         }
-        if ((IS(O_ART) || IS(O_DRILL) == X_M37) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
+        if ((IS(O_ART) || IS(O_DRILL) == X_M37 || IS(O_DRILL) == X_CONFIRM) && track[p].free && sa->ok != -1 && sa->ex == 0 && sa->store < sa->store_max) {
             sa->store = sa->store_max;
             if (sa->gauge_type == SA_GAUGE_TIMER) {
                 sa->gauge.s.h = sa->gauge_len;
@@ -979,6 +1087,9 @@ static u32 dummy_hands(u32 pad2) {
     }
     if (IS(O_DRILL) == X_RED && IS(O_DUMMY) == D_STAND && My_char[1] == KEN) {
         return red_hands();
+    }
+    if (IS(O_DRILL) == X_CONFIRM && IS(O_DUMMY) >= D_CPU) {
+        return 0;               /* the drill's dummy stands, crouches or jumps */
     }
     switch (IS(O_DUMMY)) {
     case D_CROUCH:
@@ -1349,7 +1460,7 @@ void train_controls(u16* io) {
                 to_select();
                 return;
             }
-            plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording || IS(O_DRILL) == X_M37;
+            plw[1].wu.operator = IS(O_DUMMY) != D_CPU || recording || IS(O_DRILL) >= X_M37;
             keep_filled();
             if (restoring) {
                 situation_restore();
@@ -1415,6 +1526,8 @@ void train_controls(u16* io) {
         spot.held = restoring = kept_life[0] = kept_life[1] = 0;
         memset(&red, 0, sizeof(red));
         memset(&m37, 0, sizeof(m37));
+        memset(&hc, 0, sizeof(hc));
+        hc_block = 0;
         menu_open &= EVENT;
         track[0].free = track[1].free = 0;
         cells_used = boxes = shown_n = steps = owed = advantage_known = 0;
@@ -1883,6 +1996,9 @@ void train_draw(u32 zoom_x, u32 zoom_y) {
     }
     if (IS(O_BOXES)) {
         boxes_draw(zoom_x, zoom_y);
+    }
+    if (IS(O_DRILL) == X_CONFIRM && !menu_open) {
+        hc_draw();
     }
     if (IS(O_DRILL) == X_M37 && !menu_open) {
         m37_draw();
