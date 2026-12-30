@@ -137,9 +137,10 @@ static void plan_demo(void) {
 }
 
 static u32 over;         /* the match has been decided */
+static u32 judging;      /* the judges' pages have been read: they are kept until the round is left */
 /* The judges of a tied round: their word is on screen during the fight, the rest comes behind a black screen. */
 static const u16 verdict[] = { 1390, 3, 1420, 1, 0 };
-static const u16 judges[] = { 952, 1, 954, 3, 886, 1, 945, 1, 1393, 1, 2198, 1, 3642, 1, 0 };
+static const u16 judges[] = { 952, 1, 954, 3, 886, 1, 945, 1, 1393, 1, 2198, 1, 3642, 1, 3683, 4, 0 };
 
 /* the two of the match, and what the art of one brings */
 static void add_pair(void) {
@@ -220,6 +221,13 @@ static void plan_game(void) {
     }
 }
 
+/* Pages that the program shows by itself, in no animation of their fighter's, late in a round: with two large fighters they
+ * had been pushed out by then. They are kept with the fight. */
+static const u16* late_pages(u32 p) {
+    static const u16 necro[] = { 2648, 1, 2662, 1, 2666, 1, 2671, 4, 0 }, hugo[] = { 2758, 2, 2764, 3, 0 }, makoto[] = { 3435, 3, 0 }, none[] = { 0 };
+    return My_char[p] == PL_NECRO ? necro : My_char[p] == PL_HUGO ? hugo : My_char[p] == PL_KARATE ? makoto : none;
+}
+
 static void plan_video(void) {
     u32 i;
     video_plan();
@@ -233,6 +241,11 @@ static void plan_video(void) {
     }
     if (G_No0 == G0_GAME && G_No1 == G1_FIGHT) {
         video_plan_pages(verdict, WORTHS - 1);
+        video_plan_pages(late_pages(0), WORTHS - 1);
+        video_plan_pages(late_pages(1), WORTHS - 1);
+        if (judging) {                  /* or what is planned once the match is decided would push them out */
+            video_plan_pages(judges, WORTHS - 1);
+        }
     }
     for (i = 0; i < PLAN && plan[i]; i++) {
         if (IS_STAGE(plan[i] - 1u)) {
@@ -310,7 +323,8 @@ static s32 plan_job(u32 least) {
             return 1;
         }
     }
-    if (G_No0 == G0_GAME && G_No1 == G1_FIGHT && video_pages_ahead(verdict, &job)) {
+    if (G_No0 == G0_GAME && G_No1 == G1_FIGHT
+        && (video_pages_ahead(verdict, &job) || video_pages_ahead(late_pages(0), &job) || video_pages_ahead(late_pages(1), &job))) {
         return 1;
     }
     for (w = WORTHS - 2; w >= least; w--) {
@@ -375,6 +389,7 @@ static s32 judges_gate(void) {
         return 0;
     }
     done = 1;
+    judging = 1;
     load_wait();
     video_plan_pages(judges, WORTHS - 1);
     for (i = 0; i < 60 && video_pages_ahead(judges, &job); i++) {
@@ -401,6 +416,7 @@ s32 load_gate(void) {
         hold = hw_frame + 45;           /* the last scene's tune still sounds: the next one would take its samples */
     }
     was = now;
+    judging = 0;
     needs = gate_needs();
     if (needs == 0) {
         return 0;
