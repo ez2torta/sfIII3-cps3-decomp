@@ -50,11 +50,12 @@ SECOND_TUNES = (0, 1, 5, 7, 8, 9, 10, 13, 14, 15, 16, 17)
 
 # the stages of New Generation: its number, the name in the menu, and whose stage the rest of the game takes it for (the music).
 # Not Ryu's (2), whose tiles are of 256 colours, the ship (10), which comes out with grey patches, the one of a single
-# layer (14) or Gill's
+# layer (14), Gill's, or the waterfall (15), where half of an elephant is in the tiles and the rest, probably, in moving
+# objects that are not brought over
 NEW_GENERATION = ((1, "NG NUEVA YORK", "PL_ALEX"), (3, "NG CEREZOS", "PL_IBUKI"), (4, "NG AGUAS TERMALES", "PL_RYU"),
                   (5, "NG HONG KONG", "PL_YUN"), (6, "NG SALON ROJO", "PL_YANG"), (7, "NG LLUVIA", "PL_DUDLEY"),
                   (9, "NG LABORATORIO", "PL_NECRO"), (11, "NG TEMPLO", "PL_IBUKI"),
-                  (15, "NG CASCADA", "PL_ELENA"), (16, "NG CUEVA", "PL_ORO"))
+                  (16, "NG CUEVA", "PL_ORO"))
 def stage_entry(page, name, host, speeds, limits, layers, sizes, size):
     """The lines of extra.h for one stage. Its pages: the colours (by day, and at 0x2000 in the shade), the music, the map (8 cells
     of 16x16 tiles for each of its three layers, each tile its code and its attribute) and its transfer, with the dictionary in front"""
