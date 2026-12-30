@@ -225,7 +225,7 @@ static void plan_game(void) {
 /* Pages that the program shows by itself, in no animation of their fighter's, late in a round: with two large fighters they
  * had been pushed out by then. They are kept with the fight. */
 static const u16* late_pages(u32 p) {
-    static const u16 necro[] = { 2648, 1, 2662, 1, 2666, 1, 2671, 4, 0 }, hugo[] = { 2758, 2, 2764, 3, 0 }, makoto[] = { 3435, 3, 0 }, none[] = { 0 };
+    static const u16 necro[] = { 2648, 1, 2662, 1, 2666, 1, 2671, 4, 2775, 1, 2780, 4, 0 }, hugo[] = { 2757, 3, 2764, 3, 2770, 2, 2867, 2, 2873, 3, 2880, 1, 0 }, makoto[] = { 3435, 3, 3544, 3, 0 }, none[] = { 0 };
     return My_char[p] == PL_NECRO ? necro : My_char[p] == PL_HUGO ? hugo : My_char[p] == PL_KARATE ? makoto : none;
 }
 
