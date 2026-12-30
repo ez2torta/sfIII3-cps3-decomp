@@ -98,6 +98,10 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
   Some do not fit the drawing (the landing of a jumping attack keeps standing boxes): that is the game's own data.
 - **Meter**: startup counts the first active frame; frames stopped by a hit are not counted. Advantage is who can act first.
 - **Dummy**: guard and parry are put in the command work for the hit test only. The recording holds 900 frames of controller 1.
+- **Survival** ("Modo": SURVIVAL; `TRAIN_SURVIVAL`): the special event underneath (`train_on` 2) with `surv.on`, one round against the
+  CPU. `event_over` keeps the count and picks the next foe, `train_controls` chooses both fighters again after the first fight, and
+  the life left plus 48 of 160 is given at the start of the next. A drawn round gives the whole life back. On the PC bench:
+  `TRAIN=x SURVIVAL=1`.
 - **Special event** ("Modo": EVENTO ESPECIAL; `train_on` 2 in `train.c`): the game's own fights between two pads, or against the CPU, with
   the stage, the music (all the fights', both bonus stages' and 2nd Impact's) and the rounds that one chooses. Start opens its menu
   over the player select and in a fight. After the winner scene (`event_over`, called by Game03 and Game04) it asks, fights again, or

@@ -586,7 +586,7 @@ int main(int argc, char** argv) {
                     /* the training mode; "5:3 6:1" sets options, as numbered in train.c */
         const char* s = getenv("TRAIN");
         int o, v, used;
-        train_begin(getenv("EVENT") ? TRAIN_EVENT : 1);
+        train_begin(getenv("SURVIVAL") ? TRAIN_SURVIVAL : getenv("EVENT") ? TRAIN_EVENT : 1);
         while (sscanf(s, "%d:%d%n", &o, &v, &used) == 2) {
             train_option(o, v);
             s += used;

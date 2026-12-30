@@ -45,7 +45,7 @@ Antes del juego salen los ajustes. **Arriba/abajo** elige, **izquierda/derecha**
 
 | Sección | Opciones |
 |---|---|
-| Modo | arcade, ENTRENAMIENTO, EVENTO ESPECIAL |
+| Modo | arcade, ENTRENAMIENTO, EVENTO ESPECIAL, SURVIVAL |
 | Imagen | frecuencia (59.94 o 59.60 Hz del arcade), señal de TV, tamaño, ancho de dibujo, scanlines, posición |
 | Pruebas de velocidad | peleas solas y comparaciones de dibujo |
 | Sonido | salida, volumen, sonido en la demo |
@@ -111,6 +111,12 @@ En la lista de música están además los otros 12 temas de 2nd Impact, como "2I
 
 Escenarios de 2nd Impact: San Francisco, Hong Kong, Londres, palacio rojo, aguas termales y barco pirata. No tienen
 animaciones propias.
+
+## Survival
+
+Una pelea tras otra contra la CPU, a un round, con rivales al azar (sin Gill). Eliges peleador y super al empezar y los
+mantienes; pasas a la siguiente con la vida que te quedó más un 30%. Al perder se muestra cuántas ganaste y tu mejor marca,
+que se olvida al apagar. El menú de pausa permite elegir escenario, música, volver a elegir peleador o salir.
 
 ## Probar el rendimiento
 

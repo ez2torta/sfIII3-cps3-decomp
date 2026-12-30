@@ -7,6 +7,7 @@
 extern s32 train_stage;                 /* the match is in a stage of 2nd Impact: which, + 1 */
 extern s32 train_on;                    /* the mode chosen in the menu: 0 the arcade's, or one of these */
 #define TRAIN_EVENT 2                   /* fights with the stage and the music that one likes */
+#define TRAIN_SURVIVAL 3                /* one fight after another against the CPU: it is the event underneath */
 s32 train_music(u16* codes, u16* page);
 void plat_home(void);                   /* dc.c: start the console again, which goes to the first menu */
 void train_begin(s32 mode);

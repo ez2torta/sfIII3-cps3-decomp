@@ -48,7 +48,7 @@ static const char* const rounds[] = { "como el arcade", "1 round", "3 rounds", "
 static const char* const bonus[] = { "como el arcade", "no", "si" };
 static const char* const event[] = { "como el arcade", "no", "si" };
 
-static const char* const modes[] = { "arcade", "ENTRENAMIENTO", "EVENTO ESPECIAL" };     /* nor this */
+static const char* const modes[] = { "arcade", "ENTRENAMIENTO", "EVENTO ESPECIAL", "SURVIVAL" };     /* nor this */
 static u8 tour;                 /* not kept on the card: it is for once */
 static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)", "lo nuevo (5 min)" };
 
@@ -64,7 +64,7 @@ typedef struct {
 #define OPTION(name, i, names) { GAME, sizeof(names) / sizeof(*names), name, &setup.game[i], names }
 static const ITEM items[] = {
     { START, 0, "EMPEZAR (o Start)" },
-    { BYTE, 3, "Modo", &menu_train, modes },
+    { BYTE, 4, "Modo", &menu_train, modes },
     { TITLE, 0, "-- Imagen --" },
     { BYTE, 2, "Frecuencia", &setup.arcade_hz, hz },
     { BYTE, 2, "Senal TV (sin VGA)", &setup.interlace, tv },

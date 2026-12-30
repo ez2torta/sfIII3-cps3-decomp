@@ -80,9 +80,19 @@ static struct { const char* name; const char* const* names; s8 value; } option[O
 static const u8 rows_train[] = { O_GO, O_DRILL, O_BOXES, O_METER, O_HISTORY, O_DATA, O_DUMMY, O_GUARD, O_PARRY, O_TECH, O_RISE, O_LIFE, O_ART, O_STUN,
                                  O_RECORD, O_CENTER, O_CORNER, O_SAVE, O_LOAD, O_STEP, O_STAGE, O_MUSIC, O_SECOND, O_SELECT, O_HOME };
 static const u8 rows_event[] = { O_GO, O_STAGE, O_MUSIC, O_FOE, O_ROUNDS, O_AFTER, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
+static const u8 rows_survival[] = { O_GO, O_STAGE, O_MUSIC, O_PAUSE, O_SECOND, O_SELECT, O_HOME };
 #define EVENT (train_on == TRAIN_EVENT)
-#define ROWS ((s32)(EVENT ? sizeof(rows_event) : sizeof(rows_train)))
-#define ROW(n) ((EVENT ? rows_event : rows_train)[n])
+
+/* survival: the event against the CPU, one round each; who wins stays, with the life that was left and some more */
+#define SURVIVAL_GAIN 48        /* of 160 */
+#define SURVIVAL_OVER 360       /* pictures that the end is shown */
+static struct {
+    s32 on, wins, best, life, left, given, over, foe, foe_art, who, art;
+} surv;
+static void survival_new(void);
+
+#define ROWS ((s32)(!EVENT ? sizeof(rows_train) : surv.on ? sizeof(rows_survival) : sizeof(rows_event)))
+#define ROW(n) ((!EVENT ? rows_train : surv.on ? rows_survival : rows_event)[n])
 #define IS(o) (option[o].value)
 #define SECOND (IS(O_SECOND) ? EXTRA_STAGES : 0)
 #define MORE_TUNES (IS(O_SECOND) ? EXTRA_TUNES : 0)     /* and of its tunes whose stages are not here */
@@ -799,21 +809,23 @@ static s32 m37_pair(void) {
 }
 
 /* at the select: the cursors on the two, as the portraits follow them, and their super arts */
-static void m37_give(void) {
-    static const u8 who[2] = { KEN, CHUN }, art[2] = { 2, 1 };
-    s32 p, x, y;
-    for (p = 0; p < 2; p++) {
-        for (y = 0; y < 3; y++) {
-            for (x = 0; x < 7; x++) {
-                if (ID_of_Face[y][x] == who[p] && !Sel_PL_Complete[p]) {
-                    Cursor_X[p] = x;
-                    Cursor_Y[p] = y;
-                }
+static void give(s32 p, s32 who, s32 art) {
+    s32 x, y;
+    for (y = 0; y < 3; y++) {
+        for (x = 0; x < 7; x++) {
+            if (ID_of_Face[y][x] == who && !Sel_PL_Complete[p]) {
+                Cursor_X[p] = x;
+                Cursor_Y[p] = y;
             }
         }
-        My_char[p] = who[p];
-        Super_Arts[p] = Arts_Y[p] = art[p];
     }
+    My_char[p] = who;
+    Super_Arts[p] = Arts_Y[p] = art;
+}
+
+static void m37_give(void) {
+    give(0, KEN, 2);
+    give(1, CHUN, 1);
 }
 
 static void m37_watch(s32 after) {
@@ -1417,6 +1429,9 @@ static void menu_frame(u32 down) {
             situation_load();
             return;
         case O_SELECT:
+            if (surv.on) {
+                survival_new();
+            }
             if (G_No1 == G1_FIGHT) {
                 to_select();
             }
@@ -1488,11 +1503,67 @@ static void again(void) {
     Play_Type = PLAY_VS_PLAYER;
 }
 
+/* any of the fighters that can be chosen but the one just beaten; not Gill */
+static void survival_foe(void) {
+    s32 f;
+    do {
+        f = 1 + chance(20);
+    } while (f == surv.foe || f == 15);
+    surv.foe = f;
+    surv.foe_art = chance(3);
+}
+
+static void survival_new(void) {
+    surv.wins = surv.over = 0;
+    surv.life = 160;
+    survival_foe();
+}
+
+/* from the winner scene to the player select */
+static void back_to_select(void) {
+    s32 p;
+    G_No1 = G1_SELECT;
+    G_No2 = G2_SEL_INIT;
+    G_No3 = 0;
+    E_No0 = E0_SELECT;
+    E_No1 = E_No2 = E_No3 = 0;
+    Cover_Timer = 23;
+    for (p = 0; p < 2; p++) {
+        plw[p].wu.operator = 1;
+        Operator_Status[p] = 1;
+        Sel_PL_Complete[p] = Sel_Arts_Complete[p] = 0;
+        E_Number[p][0] = E_Number[p][1] = E_Number[p][2] = E_Number[p][3] = 0;
+    }
+}
+
 /* the winner scene is over; 1: do not go on to the arcade's next match */
 s32 event_over(void) {
-    s32 p, to = IS(O_AFTER);
+    s32 to = IS(O_AFTER);
     if (!EVENT) {
         return 0;
+    }
+    if (surv.on) {
+        if (surv.over) {
+            if (--surv.over == 0) {
+                survival_new();
+                back_to_select();
+            }
+        } else if (WINNER == 0) {
+            surv.wins++;
+            surv.best = surv.wins > surv.best ? surv.wins : surv.best;
+            surv.life = surv.left + SURVIVAL_GAIN;
+            surv.life = surv.life > 160 ? 160 : surv.life;
+            survival_foe();
+            back_to_select();
+        } else {
+            surv.over = SURVIVAL_OVER;
+        }
+#ifdef TRACE
+        if (surv.over == 0 || surv.over == SURVIVAL_OVER) {
+            fprintf(stderr, "SURVIVAL winner %d wins %d life %d foe %d over %d picture %d\n", (int)WINNER, (int)surv.wins, (int)surv.life, (int)surv.foe, (int)surv.over, (int)hw_frame);
+        }
+#endif
+        return 1;
     }
     if (to == A_ASK) {
         if (!asking) {
@@ -1510,18 +1581,7 @@ s32 event_over(void) {
         again();
         return 1;
     }
-    G_No1 = G1_SELECT;
-    G_No2 = G2_SEL_INIT;
-    G_No3 = 0;
-    E_No0 = E0_SELECT;
-    E_No1 = E_No2 = E_No3 = 0;
-    Cover_Timer = 23;
-    for (p = 0; p < 2; p++) {
-        plw[p].wu.operator = 1;
-        Operator_Status[p] = 1;
-        Sel_PL_Complete[p] = Sel_Arts_Complete[p] = 0;
-        E_Number[p][0] = E_Number[p][1] = E_Number[p][2] = E_Number[p][3] = 0;
-    }
+    back_to_select();
     return 1;
 }
 
@@ -1578,6 +1638,9 @@ void train_controls(u16* io) {
         return;
     }
     ticks++;
+    if (G_No1 != G1_FIGHT) {
+        surv.given = 0;
+    }
     if (EVENT) {        /* the arcade's own event mode, in the fights: nobody is asked for a coin nor to continue */
         Game_setting.Event = G_No0 == G0_GAME && (G_No1 == G1_FIGHT || G_No1 == G1_WINNER || G_No1 == G1_LOSER);
     }
@@ -1632,6 +1695,15 @@ void train_controls(u16* io) {
             }
         } else {
             u32 mine = wait ? 0 : raw[0] & ~PAD_START;
+            if (surv.on) {
+                if (!surv.given) {              /* the life that was carried over */
+                    surv.given = 1;
+                    plw[0].wu.vital_new = surv.life;
+                    surv.who = My_char[0];
+                    surv.art = Super_Arts[0];
+                }
+                surv.left = plw[0].wu.vital_new > 0 ? plw[0].wu.vital_new : 0;
+            }
             if (EVENT) {
                 plw[1].wu.operator = IS(O_FOE) == 0;
                 p[0] = mine;
@@ -1676,7 +1748,9 @@ void train_controls(u16* io) {
             whose = now;
             wait = 1;
         }
-        if (EVENT) {
+        if (surv.on) {
+            Battle_Round[0] = Battle_Round[1] = 0;
+        } else if (EVENT) {
             static u32 told;
             if (told == 0 && since == 90 || down & PAD_START && !wait) {        /* the first time by itself, so that it is known */
                 told = 1;
@@ -1692,6 +1766,19 @@ void train_controls(u16* io) {
         }
         p[whose] = wait ? 0 : raw[0] & ~PAD_START;
         p[1] |= wait && EVENT ? 0 : raw[1] & ~PAD_START;
+        if (surv.on) {          /* pad 1 chooses its own the first time; the rest chooses itself */
+            u32 punch = since % 40 < 4 ? PAD_LP : 0;
+            p[0] = wait ? 0 : raw[0] & ~PAD_START;
+            p[1] = 0;
+            if (surv.wins) {
+                give(0, surv.who, surv.art);
+                p[0] = punch;
+            }
+            if (surv.wins || Sel_Arts_Complete[0]) {
+                give(1, surv.foe, surv.foe_art);
+                p[1] = punch;
+            }
+        }
         Select_Timer = 48;
         Unit_Of_Timer = 50;
         s32 choice = stage_choice();
@@ -1741,12 +1828,20 @@ void train_option(s32 n, s32 value) {
 }
 
 void train_begin(s32 on) {
+    surv.on = on == TRAIN_SURVIVAL;
+    if (surv.on) {
+        on = TRAIN_EVENT;
+        IS(O_FOE) = 1;          /* the CPU */
+        IS(O_ROUNDS) = 0;
+        IS(O_STAGE) = AT_RANDOM;
+        survival_new();
+    }
     train_on = on;
     if (on) {
         hw_setting[HW_FREE_PLAY] = 0;
         if (!EVENT) {
             hw_setting[HW_ROUNDS_2P] = 0;       /* one */
-        } else if (hw_setting[HW_ROUNDS_2P] >= 0) {
+        } else if (hw_setting[HW_ROUNDS_2P] >= 0 && !surv.on) {
             IS(O_ROUNDS) = hw_setting[HW_ROUNDS_2P];
         }
     }
@@ -2124,7 +2219,7 @@ static void menu_draw(void) {
     }
     fill(38, EVENT ? 8 : 1, 346, EVENT ? 150 : 223, 0xE0B040);
     fill(39, EVENT ? 9 : 2, 345, EVENT ? 149 : 222, 0x101828);
-    text(EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", 150, EVENT ? 12 : 3, YELLOW);
+    text(surv.on ? "SURVIVAL" : EVENT ? "EVENTO ESPECIAL" : "ENTRENAMIENTO", surv.on ? 168 : 150, EVENT ? 12 : 3, YELLOW);
     for (n = 0; n < ROWS; n++, y += pitch) {
         s32 i = ROW(n);
         u32 rgb = n == cursor ? WHITE : GREY;
@@ -2164,10 +2259,19 @@ static void menu_draw(void) {
 
 void train_draw(u32 zoom_x, u32 zoom_y) {
     if (EVENT) {
-        if (asking == 1) {
+        if (surv.over) {
+            fill(110, 84, 274, 142, 0xE0B040);
+            fill(111, 85, 273, 141, 0x101828);
+            text("FIN DEL SURVIVAL", 144, 92, YELLOW);
+            number(surv.wins, text("VICTORIAS ", 156, 110, WHITE), 110, WHITE, 0);
+            number(surv.best, text("MEJOR ", 168, 126, GREY), 126, GREY, 0);
+        } else if (asking == 1) {
             ask_draw();
         } else if (menu_open && (fighting() || choosing())) {
             menu_draw();
+        } else if (surv.on && (fighting() || choosing())) {
+            s32 y = choosing() ? 4 : 40;
+            number(surv.wins, text("SURVIVAL  VICTORIAS ", 129, y, YELLOW), y, WHITE, 0);
         } else if (choosing()) {
             text("START: ESCENARIO, MUSICA Y RIVAL", 96, 4, WHITE);
         }
