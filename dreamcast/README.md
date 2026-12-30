@@ -1,21 +1,148 @@
-# Dreamcast port
+# 3rd Strike en Dreamcast
 
-The arcade program of this repository, built natively for the Dreamcast. Nothing here changes the arcade build.
-Graphics and samples come from your own `rom/sfiii3.zip` and `rom/sfiii3nr1.zip`.
+El programa arcade de este repositorio (*Street Fighter III 3rd Strike*, 990512) compilado para la Dreamcast. No es una
+reimplementación: es el código del arcade, decompilado, corriendo en el SH-4. La compilación arcade no cambia.
 
-Status: feasibility prototype. The game code itself does not run on the console yet.
+El repositorio **no trae ROMs** ni nada que salga de ellas. Los discos que armes contienen datos de las ROMs: no los
+distribuyas.
 
-- `proto/` draws two fighters over a stage. The fighters stay in main RAM in the ROM's compressed form and each
-  pattern is unpacked into video RAM when it is shown. It checks every pattern against the asset tool, then times a
-  new pattern for both fighters on every frame. The first result stays on screen.
-- `tools/mkproto.py` makes its data file, `tools/cps3gfx.py` reads the graphics SIMMs.
-- `tools/sndset.py` adds up the samples each match needs in sound RAM.
-- `emu/` runs an ELF in a headless Flycast container and keeps its serial log and screenshots.
+## Armar el disco
 
-Build, from `proto/`, inside `kallistios/dc-kos-toolchain:15.1.0-dev-amd64`:
+Necesitas:
 
-    make            # ../../build/dreamcast/proto.elf
-    make cdi        # and a disc image
+- **Docker.** Es lo único que hay que instalar. La imagen `kallistios/dc-kos-toolchain:15.1.0-dev-amd64` se baja sola la
+  primera vez.
+- **Unos 2 GB libres.**
+- **Tus ROMs en `rom/`**, en la raíz del repositorio:
 
-The outputs contain ROM data: keep them out of the repository.
-Flycast does not model the SH-4's memory timing exactly, so times from it are a guide; a real console decides.
+| Archivo | Para qué | |
+|---|---|---|
+| `sfiii3.zip` | gráficos | obligatorio |
+| `sfiii3nr1.zip` | programa y sonido | obligatorio |
+| `sfiii2.zip` | escenarios y música de 2nd Impact | opcional |
+
+Desde la raíz:
+
+    dreamcast/build.sh            # el disco para jugar
+    dreamcast/build.sh todos      # normal, medidor y diagnóstico
+    dreamcast/build.sh ayuda
+
+Si tienes `make`: `make -C dreamcast` o `make -C dreamcast discos`. La primera vez tarda unos minutos.
+
+Los discos quedan en `build/dreamcast/discos/` como `.cdi` (para grabar o emular) y `.elf` (para depurar).
+
+| Disco | Para qué |
+|---|---|
+| `sf3-normal` | jugar |
+| `sf3-medidor` | muestra tiempos y atrasos en una franja al pie |
+| `sf3-diagnostico` | comprueba sus propias copias y muestra contadores; para buscar fallas |
+
+Si agregas `sfiii2.zip` después de haber compilado, corre `dreamcast/build.sh limpiar` y compila de nuevo.
+
+## Menú inicial
+
+Antes del juego salen los ajustes. **Arriba/abajo** elige, **izquierda/derecha** cambia, **Start** juega.
+
+| Sección | Opciones |
+|---|---|
+| Modo | arcade, ENTRENAMIENTO, EVENTO ESPECIAL |
+| Imagen | frecuencia (59.94 o 59.60 Hz del arcade), señal de TV, tamaño, ancho de dibujo, scanlines, posición |
+| Pruebas de velocidad | peleas solas y comparaciones de dibujo |
+| Sonido | salida, volumen, sonido en la demo |
+| Juego | créditos, dificultad, daño, reloj, rounds, bonus stages, modo evento del arcade |
+| Controles | palanca analógica y botones de cada jugador |
+| Ajustes | guardar en la memory card, volver a los valores por defecto |
+
+- La frecuencia del arcade (59.60 Hz) se muestra primero y queda solo si aprietas **A**: no toda pantalla la acepta.
+- **Y** apretado al arrancar ignora los ajustes guardados.
+
+### Imagen según el cable
+
+| Cable | Modo |
+|---|---|
+| VGA | 480p |
+| RGB, S-Video, compuesto | 240p; 480i si mantienes **B** al arrancar |
+
+## Controles
+
+| Control | Golpes |
+|---|---|
+| X, Y, gatillo L (Z en palanca) | puños débil, medio, fuerte |
+| A, B, gatillo R (C en palanca) | patadas débil, media, fuerte |
+| Start | Start |
+| Ambos gatillos + Start, y soltar | moneda |
+
+Con gatillos + Start apretados, izquierda/derecha cambia el tamaño de la imagen y arriba/abajo las scanlines. Los botones
+se pueden reasignar en el menú inicial.
+
+## Entrenamiento
+
+El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú:
+
+- **En pantalla:** cajas de golpe, medidor de cuadros (sale, activo, recupera, ventaja), historial de botones, daño, combo
+  y mareo.
+- **Rival:** parado, agachado, saltando, CPU, control 2 o grabación (900 cuadros); guardia, parry, escape de agarres,
+  levantada.
+- **Barras:** vida, barra de súper, mareo.
+- **Posición:** volver al centro, ir a la esquina, guardar y cargar la situación.
+- **Ejercicio de parry rojo:** dice si salió, o por cuántas imágenes fue temprano o tarde. Con KEN de rival "PARADO", él
+  ataca solo; con otros, graba su ataque.
+- **Otros:** avanzar un cuadro, escenario, música, extras de 2nd Impact.
+
+Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo que cada peleador estaba haciendo.
+
+## Evento especial
+
+Peleas entre dos controles o contra la CPU, eligiendo escenario (también al azar), música y rounds, con revancha o vuelta
+a la selección. "PAUSA EN PELEA: NO" pide mantener Start 2 segundos, para que nadie pause sin querer. Los escenarios y la
+música de 2nd Impact se pueden quitar de las listas.
+
+Escenarios de 2nd Impact: San Francisco, Hong Kong, Londres, palacio rojo, aguas termales y barco pirata. No tienen
+animaciones propias.
+
+## Probar el rendimiento
+
+"Peleas solas" en el menú inicial hace que la consola juegue sola: 12 peleas pesadas (12 min), una por peleador (40 min),
+todas (6 h) o "lo nuevo" (5 min: escenarios de 2nd Impact, parry rojo, guardar y cargar, y las juezas).
+
+Con el disco medidor, cada imagen lleva sus números también en un código de barras. De una grabación de la pantalla:
+
+    python3 dreamcast/tools/perfread.py video.mp4 > medidor.txt      # necesita ffmpeg
+
+Las columnas `late` y `time` cuentan las imágenes repetidas por atraso; `page`, las que esperaron al disco.
+
+## Pruebas en PC
+
+    dreamcast/build.sh pc
+
+Arma `build/dreamcast/game-le`, el juego sin pantalla, para comprobar que un cambio no altera el juego ni el dibujo. Cómo se
+usa: [`game/README.md`](game/README.md), "How it is checked".
+
+## Estado
+
+- Probado en una Dreamcast real en TV a 240p. En las pruebas con el medidor del 29-12-2026 (unos 20 minutos de pelea en
+  total), se repitieron unas 2 de cada 10.000 imágenes y ninguna esperó al disco.
+- Lo demás (otros cables, armar en otro computador, muchas combinaciones de opciones) está menos probado.
+- La cámara puede quedar un poco corrida después de cargar una situación.
+- Con algunas parejas al terminar el tiempo puede haber una breve espera al disco.
+- Cinco parejas con Urien, con música de 2nd Impact en Londres o el palacio, pueden empezar tarde algunas voces.
+
+## Qué hay en esta carpeta
+
+| Carpeta | Qué es |
+|---|---|
+| `game/` | el port: detalles técnicos en [`game/README.md`](game/README.md) |
+| `tools/` | los programas que preparan gráficos y sonido desde las ROMs, y las mediciones |
+| `emu/` | Flycast sin pantalla en un contenedor (hay que ponerle el AppImage) |
+| `proto/` | el primer prototipo, ya no se usa |
+
+## Si algo falla
+
+| Síntoma | Qué mirar |
+|---|---|
+| `Falta rom/...zip` | los nombres de los zips en `rom/` |
+| `FALLÓ` al compilar | `build/dreamcast/build.log` |
+| Pantalla roja en la consola | anota los números; `sh-elf-addr2line` los lee con el `.elf` del mismo disco |
+| Sin imagen al arrancar | mantén **Y** para ignorar los ajustes guardados |
+
+La licencia del código es la del repositorio (`LICENSE`, `NOTICE.md`).

@@ -9,6 +9,8 @@ It has been in the works for a number of months / years, and relies on the work 
 
 Right, back to it.
 
+**Dreamcast port:** this fork also builds the game for the Dreamcast. See [`dreamcast/README.md`](dreamcast/README.md) (in Spanish).
+
 ## What this is
 
 This is the program of the arcade game *Street Fighter III 3rd Strike: Fight for the Future* (sfiii3nr1), turned

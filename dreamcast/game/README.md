@@ -26,6 +26,8 @@ The arcade's own code (`src/`, `data/`), compiled for the SH-4. Nothing in `src/
     make HOST=dc prep && make -j8 HOST=dc cdi       # in the KallistiOS image
     make HOST=le prep && make -j8 HOST=le           # PC, little-endian; be: big-endian; san: reports overruns, unaligned
 
+`../build.sh` does both in Docker (see [`../README.md`](../README.md)).
+
 `CHECK=n` prints a line of check sums every n frames on the serial port, `SCRIPT=file` plays an input script,
 `LOG=1` prints times, disc readings and the pad.
 The results contain ROM data: do not distribute them.
@@ -228,7 +230,7 @@ table of the BIOS (`bios_start` in `kernel.c`), and takes the position of two so
 
 It plays whole in Flycast. All 21 endings, with the staff roll, and both bonus stages match MAME tick by tick (phases,
 random numbers, fighters, sound registers) with one input script; in Flycast, both bonus stages and Ryu's and Akuma's endings
-were run too. On a real console only the start has been tried (see below).
+were run too. It runs on a real console; the state of what has been measured there is in [`../README.md`](../README.md).
 
 ## Packed tiles
 

@@ -1,0 +1,4 @@
+# The PC bench (dreamcast/game/host.c): the game without a screen, 32 bit little and big endian
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev gcc-i686-linux-gnu libc6-dev-i386-cross \
+    gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user gdb gdb-multiarch make python3 && rm -rf /var/lib/apt/lists/*
