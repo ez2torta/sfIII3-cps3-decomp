@@ -1001,15 +1001,20 @@ static void atlas_empty(u32 a) {
     atlas[a].epoch++;
 }
 
-/* the atlas least used of late, emptied, or -1 */
+/* the atlas least used of late, emptied, or -1. The strips of a background stay longer: a stage that moves takes turns with
+   several pictures, over 300 tiles each when one comes back, while a fighter's pose is seldom seen again soon. */
+#define STRIPS_STAY 120
 static s32 atlas_free(void) {
     s32 a, i;
-    for (a = 1, i = 0; a < ATLASES; a++) {
-        if (atlas[a].used < atlas[i].used) {
+    u32 best = ~0u;
+    for (a = 0, i = -1; a < ATLASES; a++) {
+        u32 t = atlas[a].used + (atlas[a].strips ? STRIPS_STAY : 0);
+        if (atlas[a].used + 3 <= now && t < best) {
+            best = t;
             i = a;
         }
     }
-    if (atlas[i].used + 3 > now) {
+    if (i < 0) {
         return -1;              /* the frames still on their way to the screen use them all */
     }
     if (atlas[i].fill) {
@@ -1024,6 +1029,16 @@ static s32 home_for(u32 pal) {
     s32 a, i, best = -1;
     if (pal_has[pal] && atlas[pal_home[pal] >> 2].fill < 256) {
         return pal_home[pal];
+    }
+    /* a quarter that has it already, as those that changed hands: twice in an atlas, one of them would not get its colours */
+    for (a = 0; a < ATLASES; a++) {
+        for (i = 0; i < 4 && atlas[a].fill < 256; i++) {
+            if (atlas[a].pal[i] == pal) {
+                pal_home[pal] = a * 4 + i;
+                pal_has[pal] = 1;
+                return a * 4 + i;
+            }
+        }
     }
     /* an atlas in use with a free quarter and a good part of its room left */
     for (a = 0; a < ATLASES && best < 0; a++) {
@@ -1123,6 +1138,46 @@ static u32 slot_move(u32 tile, u32 pal) {
     return NONE;
 }
 
+/* the slot of a tile in a palette if it is there, or -1 */
+static s32 slot_there(u32 tile, u32 pal) {
+    u32 s;
+    for (s = tile_slot[tile]; s != NONE && slot_pal[s] != pal; s = slot_next[s]) {
+    }
+    return s == NONE ? -1 : (s32)s;
+}
+
+/* The tile is there in the shade and is wanted in the light, or the other way round: its quarter goes over, unless this picture
+   shows some of it as it is (shown: a bit for each quarter of each atlas). */
+static void slot_turn(u32 tile, u32 pal, const u8* shown) {
+    u32 was = pal ^ 0x200, s, a, i, sub;
+    for (s = tile_slot[tile]; s != NONE; s = slot_next[s]) {
+        a = s >> 8;
+        if (slot_pal[s] != was || shown[a] >> (sub = sub_of(s, was)) & 1) {
+            continue;
+        }
+        for (i = 0; i < 4 && atlas[a].pal[i] != pal; i++) {
+        }
+        if (i < 4) {
+            continue;
+        }
+        for (i = a * 256; i < a * 256 + atlas[a].fill; i++) {
+            if (slot_pal[i] == was) {
+                slot_pal[i] = pal;
+            }
+        }
+        if (pal_has[was] && pal_home[was] == a * 4 + sub) {
+            pal_has[was] = 0;
+        }
+        if (!pal_has[pal] || atlas[pal_home[pal] >> 2].fill == 256) {
+            pal_home[pal] = a * 4 + sub;
+            pal_has[pal] = 1;
+        }
+        atlas[a].pal[sub] = pal;
+        atlas[a].checked[sub] = 0;
+        return;
+    }
+}
+
 /* the clock is slow to read: once in eight tiles */
 static s32 time_up(void) {
     return !(video_stats.tiles & 7) && plat_time_up();
@@ -1209,9 +1264,10 @@ static s32 view_w, view_h;
 /* ---- what the preparing pass finds, to be drawn as it is: going through the sprite list again took the console as long
  * as the drawing itself */
 
-enum { Q_PART = 4, Q_SOLID = 8, Q_STRIP = 16, Q_LATER = 32, Q_VOID = 64 };     /* over the two FLIP bits of flags */
+enum { Q_PART = 4, Q_SOLID = 8, Q_STRIP = 16, Q_LATER = 32, Q_VOID = 64, Q_DIM = 128 };     /* over the two FLIP bits of flags */
 /* Q_LATER: in the frame before it was in the shade as a whole, so its own colours are not looked for until it is known that
-   it is not: slot is its (first) tile in under[], and sub the first column of a strip. Q_VOID: nothing to draw after all */
+   it is not: slot is its (first) tile in under[], and sub the first column of a strip. Q_DIM, with it: a strip in the shade that
+   is not ready in those colours, see later_end(). Q_VOID: nothing to draw after all */
 /* of a strip: slot is atlas * 256 + row * 16 + first column, w the columns and sub a bit for each palette of the atlas */
 typedef struct {
     u16 slot, order;
@@ -1425,7 +1481,7 @@ static void quad_slot(QUAD* q, s32 s, u32 pal) {
     }
     q->slot = s;
     q->sub = sub_of(s, pal);
-    q->flags = (q->flags & ~(Q_LATER | Q_SOLID)) | (slot_kind[s] == TILE_SOLID ? Q_SOLID : 0);
+    q->flags = (q->flags & ~(Q_LATER | Q_DIM | Q_SOLID)) | (slot_kind[s] == TILE_SOLID ? Q_SOLID : 0);
 }
 
 static void quad_segment(QUAD* q, const SEGMENT* g) {
@@ -1436,31 +1492,51 @@ static void quad_segment(QUAD* q, const SEGMENT* g) {
     }
     q->slot = (g->row >> 4) << 8 | (g->row & 15) << 4 | col;
     q->sub = g->subs;
-    q->flags = (q->flags & ~(Q_LATER | Q_SOLID)) | (g->what == SEG_SOLID ? Q_SOLID : 0);
+    q->flags = (q->flags & ~(Q_LATER | Q_DIM | Q_SOLID)) | (g->what == SEG_SOLID ? Q_SOLID : 0);
 }
 
 static const SEGMENT* seed_get(u32 seed) {
     return strip_get((const u16*)(hw_sprite_ram + ((seed & (SEED_SHADE - 1)) >> 1)), seed);
 }
 
-/* it is not in the shade as a whole: its own colours */
+static s32 strip_there(u32 seed);
+
+/* a strip in the shade as a whole, whose first tile is no: at once if it is ready, else once all the picture is known */
+static void strip_dim(QUAD* q, u32 no) {
+    if (strip_there(strip_seed[q->rect] | SEED_SHADE) >= 0) {
+        const SEGMENT* g = seed_get(strip_seed[q->rect] | SEED_SHADE);
+        if (g) {
+            laters -= (q->flags & Q_LATER) != 0;
+            quad_segment(q, g);
+            return;
+        }
+    }
+    if (!(q->flags & Q_LATER)) {
+        q->sub = q->slot & 15;
+        laters++;
+    }
+    q->slot = no;
+    q->flags |= Q_LATER | Q_DIM;
+}
+
+/* it is not in the shade as a whole: its own colours. Or it is, and was not ready */
 static void later_find(QUAD* q) {
-    u32 first = q->slot, n = q->w, i;
+    u32 first = q->slot, n = q->w, i, dim = q->flags & Q_DIM ? 0x200 : 0;
     const SEGMENT* g;
     laters--;
     if (!(q->flags & Q_STRIP)) {
-        quad_slot(q, slot_get(under[first].tile, under[first].pal), under[first].pal);
+        quad_slot(q, slot_get(under[first].tile, under[first].pal | dim), under[first].pal | dim);
         return;
     }
-    if ((g = seed_get(strip_seed[q->rect]))) {
+    if (q->rect != QUAD_NONE && (g = seed_get(strip_seed[q->rect] | (dim ? SEED_SHADE : 0)))) {
         quad_segment(q, g);
         return;
     }
     q->flags = Q_VOID;
     for (i = first; i < first + n && i < unders; i++) {
         const UNDER* u = &under[i];
-        s32 s = slot_get(u->tile, u->pal);
-        under_quad[i] = s < 0 ? QUAD_NONE : note(s, u->pal, u->order, u->top, u->lines, u->x, u->y, u->w, u->h, u->flip, 0, 0, 0, 0);
+        s32 s = slot_get(u->tile, u->pal | dim);
+        under_quad[i] = s < 0 ? QUAD_NONE : note(s, u->pal | dim, u->order, u->top, u->lines, u->x, u->y, u->w, u->h, u->flip, 0, 0, 0, 0);
     }
 }
 
@@ -1502,10 +1578,17 @@ static void whole_draw(u32 no) {
     if (k == QUAD_NONE) {
         whole_part(u);
     } else if (!(q->flags & Q_STRIP)) {
-        s = slot_get(u->tile, u->pal | 0x200);
-        if (s >= 0 && !(q->flags & Q_VOID)) {
+        if (q->flags & Q_VOID) {
+            return;
+        }
+        if (slot_there(u->tile, u->pal | 0x200) >= 0) {
+            s = slot_get(u->tile, u->pal | 0x200);
             laters -= (q->flags & Q_LATER) != 0;
             quad_slot(q, s, u->pal | 0x200);
+        } else {                    /* once all the picture is known, as a strip */
+            laters += !(q->flags & Q_LATER);
+            q->slot = no;
+            q->flags |= Q_LATER | Q_DIM;
         }
     } else {
         if (whole_n == 0) {
@@ -1513,13 +1596,8 @@ static void whole_draw(u32 no) {
             whole_quad = k;
         }
         if (++whole_n == q->w) {
-            const SEGMENT* g = 0;
             if (q->rect != QUAD_NONE) {
-                g = seed_get(strip_seed[q->rect] | SEED_SHADE);
-            }
-            if (g) {
-                laters -= (q->flags & Q_LATER) != 0;
-                quad_segment(q, g);
+                strip_dim(q, whole_first);
                 whole_n = 0;
                 whole_quad = QUAD_NONE;
             } else {
@@ -1533,7 +1611,6 @@ static void whole_draw(u32 no) {
    never drawn under them in its own: the console let some lines of it through, as light bricks in the dark */
 static void strip_draw(u32 no, u32 n) {
     QUAD* q = &quads[under_quad[no]];
-    const SEGMENT* g = 0;
     u32 i;
     if (parts < PARTS) {
         part[parts].under = no; part[parts].batch = batch;
@@ -1545,14 +1622,11 @@ static void strip_draw(u32 no, u32 n) {
     for (i = no; i < no + n; i++) {
         dark[i >> 5] |= 1u << (i & 31);
     }
-    laters -= (q->flags & Q_LATER) != 0;
     if (q->rect != QUAD_NONE) {
-        g = seed_get(strip_seed[q->rect] | SEED_SHADE);
-    }
-    if (g) {
-        quad_segment(q, g);
+        strip_dim(q, no);
         return;
     }
+    laters -= (q->flags & Q_LATER) != 0;
     q->flags = Q_VOID;
     for (i = no; i < no + n; i++) {
         const UNDER* u = &under[i];
@@ -1874,9 +1948,59 @@ static u32 later_note(u32 order, u32 top, u32 lines, s32 x, s32 y, s32 w, s32 h,
     return quads_n - 1;
 }
 
-/* those that no shade covered this time */
+static void strips_turn(const u8* turn);
+
+/* Those that no shade covered this time, and those in the shade that are not ready in it. The flash of a super art darkens the
+   background from one frame to the next and later gives it back: the same dots in other colours, over 300 tiles. So an atlas
+   of strips that this picture shows nothing of as it is goes over to the other colours, whole. */
 static void later_end(void) {
-    u32 i;
+    static u8 shown[ATLASES], turn[ATLASES];
+    u32 i, any = 0;
+    s32 a;
+    if (!laters) {
+        return;
+    }
+    for (i = 0; i < ATLASES; i++) {
+        shown[i] = turn[i] = 0;
+    }
+#define PAL_OF(q) (under[(q)->slot].pal | ((q)->flags & Q_DIM ? 0x200 : 0))
+#define SEED_OF(q) (strip_seed[(q)->rect] | ((q)->flags & Q_DIM ? SEED_SHADE : 0))
+    for (i = 0; i < quads_n; i++) {
+        const QUAD* q = &quads[i];
+        if (q->flags & Q_VOID) {
+            continue;
+        }
+        if (!(q->flags & Q_STRIP)) {
+            if (!(q->flags & Q_LATER)) {
+                shown[q->slot >> 8] |= 1 << q->sub;
+            } else if ((a = slot_there(under[q->slot].tile, PAL_OF(q))) >= 0) {
+                shown[a >> 8] |= 1 << sub_of(a, PAL_OF(q));
+            }
+        } else if (!(q->flags & Q_LATER)) {
+            shown[q->slot >> 8] = 1;
+        } else if (q->rect != QUAD_NONE && (a = strip_there(SEED_OF(q))) >= 0) {
+            shown[a] = 1;
+        }
+    }
+    for (i = 0; i < quads_n; i++) {
+        const QUAD* q = &quads[i];
+        if ((q->flags & (Q_STRIP | Q_LATER)) == (Q_STRIP | Q_LATER) && q->rect != QUAD_NONE && strip_there(SEED_OF(q)) < 0
+            && (a = strip_there(SEED_OF(q) ^ SEED_SHADE)) >= 0 && !shown[a]) {
+            turn[a] = any = 1;
+        }
+    }
+    if (any) {
+        strips_turn(turn);
+    }
+    for (i = 0; i < quads_n; i++) {
+        const QUAD* q = &quads[i];
+        if ((q->flags & (Q_STRIP | Q_LATER)) == Q_LATER && slot_there(under[q->slot].tile, PAL_OF(q)) < 0) {
+            slot_turn(under[q->slot].tile, PAL_OF(q), shown);
+            if ((a = slot_there(under[q->slot].tile, PAL_OF(q))) >= 0) {
+                shown[a >> 8] |= 1 << sub_of(a, PAL_OF(q));
+            }
+        }
+    }
     for (i = 0; laters && i < quads_n; i++) {
         if (quads[i].flags & Q_LATER) {
             later_find(&quads[i]);
@@ -1941,7 +2065,7 @@ static s32 warm_shades(void) {
         s = missing;
         k = under_quad[warm_at];
         if (k < quads_n && quads[k].flags & Q_STRIP && quads[k].rect != QUAD_NONE) {
-            seed_get(strip_seed[quads[k].rect] | (lit ? 0 : SEED_SHADE));
+            /* strips change colours when the time comes (later_end): a second copy only took the atlases of the stage's other pictures */
             for (; warm_at + 1 < unders && under_quad[warm_at + 1] == k; warm_at++) {
             }
         } else if (k != QUAD_EMPTY) {
@@ -2069,15 +2193,54 @@ static void strip_touch(const SEGMENT* g) {
     }
 }
 
+static u32 strip_no(u32 seed) {
+    u32 run = (seed & (SEED_SHADE - 1)) >> 7, no = run ^ (run >> 6) * 21;
+    return seed & SEED_SHADE ? SEGMENTS + (no & (SHADED - 1)) : no & (SEGMENTS - 1);
+}
+
+/* the atlas with the strip, if one was made and is there yet, or -1 */
+static s32 strip_there(u32 seed) {
+    const SEGMENT* g = &segment[strip_no(seed)];
+    return g->seed == seed && g->what != SEG_NONE && g->what != SEG_NOT && atlas[g->row >> 4].epoch == g->epoch ? g->row >> 4 : -1;
+}
+
+/* the strips of these atlases go from their own colours to those in the shade, or back */
+static void strips_turn(const u8* turn) {
+    static u8 moved[(SEGMENTS + SHADED) / 8];
+    u32 i, k;
+    for (i = 0; i < sizeof(moved); i++) {
+        moved[i] = 0;
+    }
+    for (i = 0; i < SEGMENTS + SHADED; i++) {
+        SEGMENT* g = &segment[i];
+        if (g->what == SEG_NONE || g->what == SEG_NOT || !turn[g->row >> 4] || atlas[g->row >> 4].epoch != g->epoch || moved[i / 8] >> (i & 7) & 1) {
+            continue;
+        }
+        k = strip_no(g->seed ^ SEED_SHADE);
+        segment[k] = *g;
+        segment[k].seed ^= SEED_SHADE;
+        seg_checked[k] = seg_checked[i];
+        moved[k / 8] |= 1 << (k & 7);
+        g->what = SEG_NONE;
+    }
+    for (i = 0; i < ATLASES; i++) {
+        for (k = 0; k < 4 && turn[i]; k++) {
+            if (atlas[i].pal[k] != NONE) {
+                atlas[i].pal[k] ^= 0x200;
+                atlas[i].checked[k] = 0;
+            }
+        }
+    }
+}
+
 /* the run of 16 tiles at m as a strip, made if it is not there; 0: it has to be drawn tile by tile */
 static const SEGMENT* strip_get(const u16* m, u32 seed) {
-    u32 shade = seed & SEED_SHADE ? 0x200 : 0, run = (seed & (SEED_SHADE - 1)) >> 7, no = run ^ (run >> 6) * 21;
+    u32 shade = seed & SEED_SHADE ? 0x200 : 0, no = strip_no(seed);
     SEGMENT* g;
     u32 i, k, sum = seed & 1, whole = seed, flips, pals_n = 0, dots = 0, any = 0;
     u16 pals[4];
     u8 of[16], bit[4];
     s32 row;
-    no = shade ? SEGMENTS + (no & (SHADED - 1)) : no & (SEGMENTS - 1);
     g = &segment[no];
     if (seg_checked[no] != tries || g->seed != seed) {     /* once in a frame: a band has the same as the one before */
         for (i = 0; i < 16; i++) {

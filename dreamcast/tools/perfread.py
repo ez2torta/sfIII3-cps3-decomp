@@ -25,7 +25,7 @@ def find(f):
 
 
 place, n, was = None, 0, None
-print("t frame late time page | page# prep draw game gpu tiles wait start quads phase")
+print("t frame late time page | page# prep draw game gpu tiles wait start blank/pads phase")          # up to disc 58 that column was the quads / 16
 while True:
     f = p.stdout.read(W * H)
     if len(f) < W * H:
@@ -50,4 +50,4 @@ while True:
     if v[:2] == was:
         continue
     was = v[:2]
-    print(f"{float(start) + n / 60:.2f} {v[0] << 8 | v[1]} {v[2] >> 4} {v[2] & 15} {v[3] >> 4} | {(v[3] & 15) << 8 | v[4]} {v[5] / 10} {v[6] / 10} {v[7] / 50:.2f} {v[8] / 10} {v[9] * 2} {v[10] / 10} {v[11] / 10} {v[12] * 16} G{v[13] >> 4}.{v[13] & 15}")
+    print(f"{float(start) + n / 60:.2f} {v[0] << 8 | v[1]} {v[2] >> 4} {v[2] & 15} {v[3] >> 4} | {(v[3] & 15) << 8 | v[4]} {v[5] / 10} {v[6] / 10} {v[7] / 50:.2f} {v[8] / 10} {v[9] * 2} {v[10] / 10} {v[11] / 10} {(v[12] >> 4) / 5}/{(v[12] & 15) / 5} G{v[13] >> 4}.{v[13] & 15}")

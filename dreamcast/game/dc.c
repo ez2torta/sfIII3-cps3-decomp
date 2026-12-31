@@ -194,6 +194,7 @@ static uint64_t asked;          /* and when the pads were asked before it */
 static int asked_count;         /* answers until then */
 #ifdef PERF
 static uint64_t perf_from;
+static u32 began_us, pads_us;
 #endif
 
 static inline u32 argb(u32 c) {
@@ -1002,7 +1003,8 @@ static void perf_draw(void) {
     v[9] = video_stats.tiles / 2;
     v[10] = tour_mode ? tour_match + 1 : perf.wait / 100;
     v[11] = perf.start / 100;
-    v[12] = video_stats.quads / 16;     /* so far: without the text */
+    /* why a frame began late, in 0.2 ms: until the wait for the blank was left, and from there until the pads were read */
+    v[12] = (began_us / 200 < 15 ? began_us / 200 : 15) << 4 | (pads_us / 200 < 15 ? pads_us / 200 : 15);
     v[13] = G_No1 << 4 | (G_No2 & 15);
     v[14] = 0x5A;
     late = perf.late;
@@ -1512,6 +1514,9 @@ void plat_vblank_wait(void) {
     vblank = blank_last() - ((u32)pvr_get_vbl_count() - last) * 16683ULL;
     frame_late = late;
     gpu_time();
+#ifdef PERF
+    began_us = timer_us_gettime64() - vblank;
+#endif
 }
 
 /* The pads are asked at the blank, and take under a millisecond to answer: worth the wait, for what is there is a frame old */
@@ -1531,6 +1536,9 @@ void plat_controls(void) {
         train_controls((u16*)hw_io_reg);
     }
     frame_start = timer_us_gettime64();
+#ifdef PERF
+    pads_us = frame_start - vblank - began_us;
+#endif
 }
 
 void plat_frame(void) {

@@ -44,7 +44,11 @@ draws the quads on the PC. `game-le <frames> -g gfx.bin -q` compares both on eve
 
 Shadows are the arcade's: what is under one is drawn again, only there, with the palettes 0x8000 colours further on
 (`shades_draw`). The flash of a super art
-puts the whole background in the shade at once, so its tiles are unpacked in those palettes ahead, in idle time (`warm_shades`). The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
+puts the whole background in the shade at once, over 300 tiles: the dots are the same, so an atlas that the picture shows nothing of
+in its own colours goes over to the others, and back when the flash ends (`later_end`, `strips_turn`, `slot_turn`). Copies in the shade made ahead took
+7 to 12 of the 56 atlases, and stages that take turns with several pictures were unpacked again for lack of them; strips now also
+stay longer than single tiles (`STRIPS_STAY`). In seven heavy matches on the PC, pictures with 300 tiles or more to unpack went from 32 to 20.
+The quads give the reference renderer's picture dot for dot in the scenes compared (`-q`).
 
 A picture is gone through once. The pass that unpacks what is missing also notes each quad down (`QUAD` in `video.c`),
 and that list is what gets drawn: first the tiles with no hole in them, in the PowerVR's opaque list, then the rest in

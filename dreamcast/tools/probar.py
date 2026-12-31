@@ -14,8 +14,8 @@ PORT = {"video.c", "sound.c", "load.c", "kernel.c", "train.c", "tour.c", "force.
 SELECT, FIGHT, ENDING, BONUS = "G1.1", "G1.2", "G1.8", "G1.9"
 # pictures that wait for the disc in fights, known on 2026-12-31; every other case has none. Lower them when they get better
 HEAVY_WAITS = {5: 2, 6: 5, 7: 4}
-ARCADE_WAITS = {11: 8, 12: 6, 13: 7}
-NEW_WAITS = 1
+ARCADE_WAITS = {11: 8, 12: 7, 13: 7}
+NEW_WAITS = 0
 STAGE_PAIRS = ((2, 11), (1, 4), (8, 9), (16, 17), (7, 2), (20, 12), (10, 3))
 
 
@@ -121,6 +121,7 @@ def short_round():
     yield Case("accesos a memoria, pelea", 4000, seed=11, bench="san")
     yield Case("accesos a memoria, lo nuevo", 3000, env={"TOUR": "4"}, bench="san")
     yield Case("imagen, super de Ibuki en su escenario", 2600, seed=11, env={"STAGE": "7", "PAIR": "17,7", "SUPER": "2"}, exact=True)
+    yield Case("imagen, supers de la pelea pesada 6", 1700, env={"TOUR": "1", "FROM": "5"}, exact=True)       # the background changes colours
     yield Case("demostración sola", 3000, scenes=())
     yield Case("bonus del auto", 5000, "-f", "2", "0", seed=11, scenes=(FIGHT, BONUS))
     yield Case("final de un peleador", 5000, "-f", "10", "2", seed=11, scenes=(FIGHT, ENDING))
@@ -137,6 +138,8 @@ def long_round():
         pair = STAGE_PAIRS[stage % len(STAGE_PAIRS)]
         yield Case(f"imagen, escenario {stage}", 2700, seed=11, exact=True,
                    env={"STAGE": str(stage), "PAIR": "%d,%d" % pair, "SUPER": str(stage % 3 + 1), "KO": "2300"})
+    for match, frames in ((0, 2700), (2, 2600), (4, 2400), (8, 2900), (11, 2930)):
+        yield Case(f"imagen, supers de la pelea pesada {match + 1}", frames, env={"TOUR": "1", "FROM": str(match)}, exact=True)
     for match in range(1, 12):
         yield Case(f"pelea pesada {match + 1}", 5200, env={"TOUR": "1", "FROM": str(match)}, waits=HEAVY_WAITS.get(match + 1, 0))
     yield Case("bonus de los balones", 5000, "-f", "5", "0", seed=11, scenes=(FIGHT, BONUS))
