@@ -64,7 +64,7 @@ and tables of tiles. On the console, a red screen "GPU STUCK" means that one of 
 | RGB, S-Video, composite | 240p, line for line; 480i when B is held while the game starts |
 
 Before the game, `menu.c` shows the settings: rate, TV signal, size, scanlines, position, sound, the arcade's game options
-and the buttons. All start as the arcade has them, except the rate: 59.94 Hz, the console's standard signal. The arcade's
+and the buttons, in sections (`items` in `menu.c`: each `TITLE` begins one). All start as the arcade has them, except the rate: 59.94 Hz, the console's standard signal. The arcade's
 59.60 Hz (480i: 59.71) takes a few more lines, which not every screen or converter takes; it is shown first and kept only
 if A is pressed. The settings can be saved on a memory card; Y held at the start leaves them unread. Builds with `SCRIPT`,
 `FORCE` or `VIDEO` go straight to the game. The arcade shows 384x224 as 4:3. Lines keep a whole scale.
@@ -84,6 +84,13 @@ frames earlier than in the arcade's order, which the PC bench keeps unless `LATE
 states. LAG in the meter is how many blanks later the picture is shown, told by the PowerVR's own interrupt. Once one is late, KOS
 keeps all at 2 from then on, and it is left so: at 2 a picture that takes 20 ms is not noticed, and at 1 one or two in each
 second would be seen late. Discs 27 to 30 left pictures out to come back to 1; it did not last, and each was a step. A switch is in the first list of sprites made after it is read.
+
+A pad keeps its player (`player_pad` in `dc.c`): if one goes, the other does not become player 1, and a pad in a port that is nobody's
+goes to the first player without one. `pads_gone` opens the menu of `train.c` in a fight (`PADGONE=frame` on the bench). Opposite directions at once
+are none.
+
+The settings file is `SF36`; one of `SF35` is read too, as the first part of it. `train.c`'s options are in it by their number, so new
+ones go last in the list; the survival's record is written by itself when the end of one is on the screen (`plat_keep`).
 
 Unless the menu says otherwise, X, Y and L are the punches, A, B and R the kicks. On an arcade stick, Z is L and C is R. Both triggers and Start, then let go: a coin. Meanwhile, left and
 right change the size of the picture, and up and down switch the scanlines (480p and 480i). `VIDEO=n` presets them, for tests.
@@ -192,6 +199,10 @@ factory in JAMMA, and this port in EXTERNAL.
 Known differences: the AICA rounds the pitch to 1/1024 of an octave's base and interpolates between samples; everything
 is 6 dB quieter, to leave room for loud mixes; the two samples longer than 65535 are kept at half their rate.
 
+Music and effects have a volume each: a voice is the music's while the driver has no effect in it, looked at when a note starts.
+A on "MUSICA" over the player select plays the tune (`listen` in `train.c`); its samples stay where they are until the menu closes
+(`train_tune`).
+
 ## Loading
 
 `load.c` guesses from the phase of the game what comes next (fighters, stage, menus, bonus stage, ending and their sounds)
@@ -221,7 +232,7 @@ third number of `FORCE` choose the stage.
 ## Memory
 
 The disc has the graphics ROMs (`GFX.BIN`, 64 MB, still compressed) and the fighters' patterns (`CGCHAR.BIN`). Both are
-read by 32 KB pages, the fighters' between the selection and the match. 199 graphics pages fit in main RAM and 64 more
+read by 32 KB pages, the fighters' between the selection and the match. 191 graphics pages fit in main RAM and 64 to 90 more
 in video RAM, next to 56 atlases of unpacked tiles.
 `fighters.h`, made by `../tools/mkfighters.py`, has each fighter's pages by how often matches use them: the most used are
 read first and thrown out last, and those that no trace has shown are read after the fight has begun. A page that is

@@ -8,6 +8,7 @@
 #include <kos.h>
 #include <dc/biosfont.h>
 #include <dc/fs_vmu.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -20,23 +21,25 @@ typedef int s32;
 typedef unsigned int u32;
 #include "hw.h"
 #include "menu.h"
-#include "train.h"
 
 SETUP setup;
 s32 menu_tour;
 u8 menu_train;
 const u8 action_bits[] = { 1, 2, 4, 8, 16, 32, 7, 56, 0 };
+const u8 stick_reach[] = { 255, 48, 32, 80 };          /* of 128 */
+#define UNUSED 8                /* the last of action_bits */
 
-static const char* const no_yes[] = { "NO", "SI" };
 static const char* const hz[] = { "59.94 Hz compatible", "59.60 Hz arcade" };
 static const char* const tv[] = { "240p", "480i" };
 static const char* const sizes[] = { "4:3", "ancha", "pantalla completa" };
-static const char* const widths[] = { "640 rapido", "1280 suave (lento)" };
+static const char* const widths[] = { "640 (normal)", "1280 (mas suave)" };
 static const char* const scans[] = { "no", "suaves", "medias", "fuertes" };
 static const char* const volumes[] = { "100%", "75%", "50%", "25%" };
-static const char* const lines_by[] = { "240 dobles (rapido)", "480 dibujadas" };
-static const char* const backgrounds[] = { "en tiras (nuevo)", "pieza por pieza" };
-static const char* const fighters[] = { "preparados (nuevo)", "comprimidos" };
+static const char* const parts[] = { "100%", "75%", "50%", "25%", "nada" };
+static const char* const sticks[] = { "no", "normal", "sensible", "dura (mando gastado)" };
+static const char* const lines_by[] = { "240 dobles (normal)", "480 dibujadas" };
+static const char* const backgrounds[] = { "en tiras (normal)", "pieza por pieza" };
+static const char* const fighters[] = { "preparados (normal)", "comprimidos" };
 static const char* const actions[] = { "LP", "MP", "HP", "LK", "MK", "HK", "3 punios", "3 patadas", "nada" };
 /* the arcade's options: the first is -1, leave it */
 static const char* const coins[] = { "monedas (arcade)", "free play" };
@@ -52,52 +55,58 @@ static const char* const modes[] = { "arcade", "ENTRENAMIENTO", "EVENTO ESPECIAL
 static u8 tour;                 /* not kept on the card: it is for once */
 static const char* const tours[] = { "no", "12 pesadas (12 min)", "todos, 38 (40 min)", "todo, 342 (6 h)", "lo nuevo (10 min)" };
 
-enum { TITLE, BYTE, MOVE, GAME, SAVE, RESET, START };
+enum { TITLE, BYTE, MOVE, GAME, SAVE, RESET, START, LEARN, TRY };
 typedef struct {
     u8 type, count;
-    const char* name;
+    const char* name;           /* TITLE: a section, up to the next one */
     void* value;
     const char* const* names;
+    const char* help;           /* up to 46 letters */
 } ITEM;
 
-#define MAP(n, name, i) { BYTE, 9, "P" #n " boton " name, &setup.map[n - 1][i], actions }
-#define OPTION(name, i, names) { GAME, sizeof(names) / sizeof(*names), name, &setup.game[i], names }
+#define MAP(n, name, i) { BYTE, 9, "J" #n " boton " name, &setup.map[n - 1][i], actions, "Que hace ese boton del control " #n "." }
+#define OPTION(name, i, names, help) { GAME, sizeof(names) / sizeof(*names), name, &setup.game[i], names, help }
 static const ITEM items[] = {
-    { START, 0, "EMPEZAR (o Start)" },
-    { BYTE, 4, "Modo", &menu_train, modes },
-    { TITLE, 0, "-- Imagen --" },
-    { BYTE, 2, "Frecuencia", &setup.arcade_hz, hz },
-    { BYTE, 2, "Senal TV (sin VGA)", &setup.interlace, tv },
-    { BYTE, 3, "Tamanio", &setup.size, sizes },
-    { BYTE, 2, "Ancho de dibujo", &setup.smooth, widths },
-    { BYTE, 4, "Scanlines (480)", &setup.scanlines, scans },
-    { MOVE, 32, "Mover horizontal", &setup.move_x },
-    { MOVE, 16, "Mover vertical", &setup.move_y },
-    { TITLE, 0, "-- Pruebas de velocidad --" },
-    { BYTE, 5, "Peleas solas", &tour, tours },
-    { BYTE, 2, "Lineas por HDMI/VGA", &setup.all_lines, lines_by },
-    { BYTE, 2, "Fondos", &setup.whole_tiles, backgrounds },
-    { BYTE, 2, "Personajes", &setup.old_packing, fighters },
-    { TITLE, 0, "-- Sonido --" },
-    OPTION("Salida", HW_SOUND_MONO, sound_out),
-    { BYTE, 4, "Volumen", &setup.volume, volumes },
-    OPTION("Sonido en la demo", HW_DEMO_SOUND, demo),
-    { TITLE, 0, "-- Juego --" },
-    OPTION("Creditos", HW_FREE_PLAY, coins),
-    OPTION("Dificultad", HW_DIFFICULTY, levels8),
-    OPTION("Danio", HW_DAMAGE, levels4),
-    OPTION("Velocidad del reloj", HW_TIMER, levels4),
-    OPTION("Rounds contra CPU", HW_ROUNDS_1P, rounds),
-    OPTION("Rounds versus", HW_ROUNDS_2P, rounds),
-    OPTION("Bonus stages", HW_BONUS, bonus),
-    OPTION("Modo evento (arcade)", HW_EVENT, event),
-    { TITLE, 0, "-- Controles --" },
-    { BYTE, 2, "Palanca analogica", &setup.stick, no_yes },
+    { TITLE, 0, "INICIO" },
+    { START, 0, "EMPEZAR", 0, 0, "Start empieza desde cualquier parte." },
+    { BYTE, 4, "Modo", &menu_train, modes, "Arcade, practica, versus libre o survival." },
+    { SAVE, 0, "Guardar en la memory card", 0, 0, "Guarda todos los ajustes. Boton A." },
+    { RESET, 0, "Volver a los valores por defecto", 0, 0, "No toca lo guardado hasta que guardes. Boton A." },
+    { TITLE, 0, "IMAGEN" },
+    { BYTE, 2, "Frecuencia", &setup.arcade_hz, hz, "La del arcade no la acepta toda pantalla." },
+    { BYTE, 2, "Senal TV (sin VGA)", &setup.interlace, tv, "240p se ve como en el arcade." },
+    { BYTE, 3, "Tamanio", &setup.size, sizes, "4:3 es la forma del arcade." },
+    { BYTE, 2, "Ancho de dibujo", &setup.smooth, widths, "1280 empareja los pixeles; puede ir mas lento." },
+    { BYTE, 4, "Scanlines (480)", &setup.scanlines, scans, "Lineas oscuras de monitor, en VGA o 480i." },
+    { MOVE, 32, "Mover horizontal", &setup.move_x, 0, "Si la imagen no queda centrada." },
+    { MOVE, 16, "Mover vertical", &setup.move_y, 0, "Si la imagen no queda centrada." },
+    { TITLE, 0, "SONIDO" },
+    { BYTE, 4, "Volumen general", &setup.volume, volumes, "De todo." },
+    { BYTE, 5, "Musica", &setup.music, parts, "Solo la musica." },
+    { BYTE, 5, "Golpes y voces", &setup.effects, parts, "Todo lo que no es musica." },
+    OPTION("Salida", HW_SOUND_MONO, sound_out, "Estereo o mono."),
+    OPTION("Sonido en la demo", HW_DEMO_SOUND, demo, "Mientras nadie juega."),
+    { TITLE, 0, "REGLAS" },
+    OPTION("Creditos", HW_FREE_PLAY, coins, "Moneda: ambos gatillos + Start, y soltar."),
+    OPTION("Dificultad", HW_DIFFICULTY, levels8, "La de la CPU."),
+    OPTION("Danio", HW_DAMAGE, levels4, "Cuanto quitan los golpes."),
+    OPTION("Velocidad del reloj", HW_TIMER, levels4, "El tiempo de cada round."),
+    OPTION("Rounds contra CPU", HW_ROUNDS_1P, rounds, "Rounds de cada pelea contra la CPU."),
+    OPTION("Rounds versus", HW_ROUNDS_2P, rounds, "Rounds de cada pelea entre dos."),
+    OPTION("Bonus stages", HW_BONUS, bonus, "El auto y los balones de Sean."),
+    OPTION("Modo evento (arcade)", HW_EVENT, event, "El de los torneos: nadie sigue al perder."),
+    { TITLE, 0, "MANDOS" },
+    { LEARN, 0, "Configurar botones J1", (void*)0, 0, "Te pide cada golpe y aprietas su boton." },
+    { LEARN, 1, "Configurar botones J2", (void*)0, 0, "Te pide cada golpe y aprietas su boton." },
+    { TRY, 0, "Probar los botones", 0, 0, "Muestra lo que aprietas y que golpe es." },
+    { BYTE, 4, "Palanca analogica", &setup.stick, sticks, "Cuanto hay que moverla para que cuente." },
     MAP(1, "X", 0), MAP(1, "Y", 1), MAP(1, "L / Z", 2), MAP(1, "A", 3), MAP(1, "B", 4), MAP(1, "R / C", 5),
     MAP(2, "X", 0), MAP(2, "Y", 1), MAP(2, "L / Z", 2), MAP(2, "A", 3), MAP(2, "B", 4), MAP(2, "R / C", 5),
-    { TITLE, 0, "-- Ajustes --" },
-    { SAVE, 0, "Guardar en la memory card" },
-    { RESET, 0, "Volver a los valores por defecto" },
+    { TITLE, 0, "AVANZADO" },
+    { BYTE, 5, "Peleas solas", &tour, tours, "La consola juega sola, para medir." },
+    { BYTE, 2, "Lineas por HDMI/VGA", &setup.all_lines, lines_by, "Dibujar 480 cuesta mas y se ve igual." },
+    { BYTE, 2, "Fondos", &setup.whole_tiles, backgrounds, "Solo para comparar velocidad." },
+    { BYTE, 2, "Personajes", &setup.old_packing, fighters, "Solo para comparar velocidad." },
 };
 #define ITEMS ((s32)(sizeof(items) / sizeof(*items)))
 
@@ -115,11 +124,14 @@ void menu_defaults(void) {
 
 /* ---- the memory card */
 
-#define MAGIC 0x35334653        /* "SF35": change it with SETUP */
+#define MAGIC 0x36334653        /* "SF36": change it with SETUP */
+#define MAGIC_35 0x35334653     /* the same, but it ends before `music` */
+#define BYTES_35 offsetof(SETUP, music)
 typedef struct {
     u32 magic;
     SETUP setup;
 } SAVED;
+static SETUP kept;              /* what is on the card, or the defaults */
 
 static const char* const cards[] = { "/vmu/a1/SF3SET", "/vmu/a2/SF3SET", "/vmu/b1/SF3SET", "/vmu/b2/SF3SET" };
 
@@ -150,11 +162,17 @@ static void load(void) {
         ssize_t got = fs_read(f, buf, sizeof(buf)), at;
         fs_close(f);
         /* looked for, as the file may or may not come with its header */
-        for (at = 0; at + (ssize_t)sizeof(SAVED) <= got; at += 4) {
+        for (at = 0; at + 4 + (ssize_t)BYTES_35 <= got; at += 4) {
             SAVED s;
-            memcpy(&s, buf + at, sizeof(s));
-            if (s.magic == MAGIC && sound_values(&s.setup)) {
-                setup = s.setup;
+            memset(&s, 0, sizeof(s));
+            memcpy(&s, buf + at, got - at < (ssize_t)sizeof(s) ? got - at : (ssize_t)sizeof(s));
+            if (s.magic == MAGIC_35) {
+                memset((u8*)&s.setup + BYTES_35, 0, sizeof(SETUP) - BYTES_35);
+            } else if (s.magic != MAGIC || at + (ssize_t)sizeof(s) > got) {
+                continue;
+            }
+            if (sound_values(&s.setup)) {
+                setup = kept = s.setup;
                 return;
             }
         }
@@ -184,10 +202,26 @@ static s32 save(void) {
         }
         s32 ok = fs_vmu_set_header(f, &pkg) == 0 && fs_write(f, &s, sizeof(s)) == (ssize_t)sizeof(s);
         if (fs_close(f) == 0 && ok) {
+            kept = setup;
             return c + 1;
         }
     }
     return 0;
+}
+
+/* in the game: with what the card has, not with what was changed in the menu and not kept */
+s32 menu_keep(const s8* train, u32 best) {
+    SETUP now = setup;
+    s32 ok;
+    setup = kept;
+    if (train) {
+        memcpy(setup.train, train, sizeof(setup.train));
+        setup.trained = 1;
+    }
+    setup.best = best > 0xFFFF ? 0xFFFF : best;
+    ok = save();
+    setup = now;
+    return ok;
 }
 
 /* ---- the screen */
@@ -202,6 +236,8 @@ static u32 pad(void) {
         cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
         if (c) {
             held |= c->buttons;
+            if (c->ltrig > 160) held |= CONT_Z;         /* the same on an arcade stick, which has no triggers */
+            if (c->rtrig > 160) held |= CONT_C;
             if (c->joyy < -64) held |= CONT_DPAD_UP;
             if (c->joyy > 64) held |= CONT_DPAD_DOWN;
             if (c->joyx < -64) held |= CONT_DPAD_LEFT;
@@ -256,22 +292,127 @@ static void value_text(const ITEM* t, char* s) {
     }
 }
 
+/* the sections, each from its title to the next */
+static s32 section_of(s32 item) {
+    while (items[item].type != TITLE) {
+        item--;
+    }
+    return item;
+}
+
+static s32 section_end(s32 title) {
+    for (title++; title < ITEMS && items[title].type != TITLE; title++) {
+    }
+    return title;
+}
+
+static s32 section_step(s32 title, s32 step) {
+    do {
+        title = (title + ITEMS + step) % ITEMS;
+    } while (items[title].type != TITLE);
+    return title;
+}
+
+#define LIST 3                  /* the row of the first */
 static void draw(s32 cursor, const char* note) {
-    s32 rows = ROWS - 2, i;
-    static s32 top;
-    if (cursor < top + 1) top = cursor > 0 ? cursor - 1 : 0;
-    if (cursor >= top + rows) top = cursor - rows + 1;
-    line(0, "  3RD STRIKE    izq/der cambia, Start juega", 0xFFFF);
+    s32 title = section_of(cursor), first = title + 1, end = section_end(title), rows = ROWS - LIST - 3, i, top;
+    char s[80] = "";
+    top = end - first > rows && cursor - first >= rows - 1 ? cursor - rows + 2 : first;
+    top = top + rows > end && end - first > rows ? end - rows : top;
+    line(0, "  3RD STRIKE", 0xFFFF);
+    for (i = 0; i < ITEMS; i++) {
+        if (items[i].type == TITLE) {
+            snprintf(s + strlen(s), sizeof(s) - strlen(s), i == title ? "[%s]" : i && section_step(i, -1) == title ? "%s" : " %s", items[i].name);
+        }
+    }
+    line(1, s, cursor == title ? 0xFFE0 : 0x07FF);
+    line(2, end - first > rows ? "                       (hay mas, hacia abajo)" : "", 0x8410);
     for (i = 0; i < rows; i++) {
-        char s[64] = "";
-        const ITEM* t = &items[top + i];
-        if (top + i < ITEMS) {
-            value_text(t, s);
+        s[0] = 0;
+        if (top + i < end) {
+            value_text(&items[top + i], s);
             if (top + i == cursor) s[0] = '>';
         }
-        line(i + 1, s, top + i == cursor ? 0xFFE0 : t->type == TITLE ? 0x07FF : 0xC618);
+        line(LIST + i, s, top + i == cursor ? 0xFFE0 : 0xC618);
     }
-    line(rows + 1, note, 0x07E0);
+    snprintf(s, sizeof(s), "  %s", cursor == title ? "Izq/der: otra seccion." : items[cursor].help ? items[cursor].help : "");
+    line(ROWS - 3, s, 0xFFFF);
+    line(ROWS - 2, note, 0x07E0);
+    line(ROWS - 1, "  L/R seccion   Izq/der cambia   Start juega", 0x8410);
+}
+
+/* ---- the buttons */
+
+static const u32 button_bits[BUTTONS] = { CONT_X, CONT_Y, CONT_Z, CONT_A, CONT_B, CONT_C };
+static const char* const button_names[BUTTONS] = { "X", "Y", "L/Z", "A", "B", "R/C" };
+
+/* one blow after another: the button that is pressed is its own. The rest do nothing. 0: left with Start */
+static s32 learn(s32 player) {
+    u8 map[BUTTONS];
+    s32 want, i;
+    char s[64];
+    memset(map, UNUSED, sizeof(map));
+    vid_clear(0, 0, 0);
+    snprintf(s, sizeof(s), "  BOTONES DEL JUGADOR %d", (int)player + 1);
+    line(1, s, 0xFFFF);
+    line(ROWS - 1, "  Start: salir sin cambiar nada", 0x8410);
+    for (want = 0; want < 6; want++) {
+        snprintf(s, sizeof(s), "  Aprieta el boton para %s", actions[want]);
+        line(3, s, 0xFFE0);
+        for (i = BUTTONS; i == BUTTONS;) {
+            u32 p = pressed();
+            if (p & CONT_START) return 0;
+            for (i = 0; i < BUTTONS && !(p & button_bits[i] && map[i] == UNUSED); i++) {
+            }
+        }
+        map[i] = want;
+        snprintf(s, sizeof(s), "    %s  %s", actions[want], button_names[i]);
+        line(5 + want, s, 0x07E0);
+    }
+    memcpy(setup.map[player], map, sizeof(map));
+    return 1;
+}
+
+/* what each pad sends and what the game makes of it, until Start is held */
+static void try_out(void) {
+    s32 n, i, held = 0;
+    char s[80];
+    vid_clear(0, 0, 0);
+    line(1, "  PROBAR LOS BOTONES", 0xFFFF);
+    line(ROWS - 1, "  Start apretado 1 segundo: salir", 0x8410);
+    while (held < 60) {
+        u32 any = 0;
+        vid_waitvbl();
+        for (n = 0; n < 2; n++) {
+            maple_device_t* dev = maple_enum_type(n, MAPLE_FUNC_CONTROLLER);
+            cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
+            s32 row = 3 + n * 6, reach = stick_reach[setup.stick];
+            if (!c) {
+                snprintf(s, sizeof(s), "  Jugador %d: sin control", (int)n + 1);
+                line(row, s, 0x8410);
+                for (i = 1; i < 4; i++) line(row + i, "", 0);
+                continue;
+            }
+            u32 b = c->buttons | (c->ltrig > 160 ? CONT_Z : 0) | (c->rtrig > 160 ? CONT_C : 0);
+            any |= b;
+            snprintf(s, sizeof(s), "  Jugador %d: control en el puerto %c", (int)n + 1, 'A' + dev->port);
+            line(row, s, 0x07FF);
+            snprintf(s, sizeof(s), "    Direccion: %s%s%s%s", b & CONT_DPAD_UP || c->joyy < -reach ? "arriba " : "", b & CONT_DPAD_DOWN || c->joyy > reach ? "abajo " : "",
+                     b & CONT_DPAD_LEFT || c->joyx < -reach ? "izquierda " : "", b & CONT_DPAD_RIGHT || c->joyx > reach ? "derecha" : "");
+            line(row + 1, s, 0xFFFF);
+            snprintf(s, sizeof(s), "    Botones: ");
+            for (i = 0; i < BUTTONS; i++) {
+                if (b & button_bits[i]) {
+                    snprintf(s + strlen(s), sizeof(s) - strlen(s), "%s=%s ", button_names[i], actions[setup.map[n][i]]);
+                }
+            }
+            if (b & CONT_START) snprintf(s + strlen(s), sizeof(s) - strlen(s), "Start");
+            line(row + 2, s, 0xFFE0);
+            snprintf(s, sizeof(s), "    Palanca: %+4d %+4d   gatillos: %3d %3d", c->joyx, c->joyy, c->ltrig, c->rtrig);
+            line(row + 3, s, 0xC618);
+        }
+        held = any & CONT_START ? held + 1 : 0;
+    }
 }
 
 /* The arcade's signal is not standard: shown first, and kept only if the player, who then sees it, says so */
@@ -296,15 +437,23 @@ static s32 confirm_hz(void) {
     return 0;
 }
 
+static s32 has_card(void) {
+    return maple_enum_type(0, MAPLE_FUNC_MEMCARD) != 0;
+}
+
 void menu_run(void) {
-    s32 cursor = 0, redraw = 1, i;
+    s32 cursor = 1, redraw = 1, asked = 0, i;
     const char* note = "";
     menu_defaults();
+    kept = setup;
     video_mode(0);
     vid_clear(0, 0, 0);
     thd_sleep(500);             /* the pads and the card are found */
-    if (!(pad() & CONT_Y)) {    /* held: as if nothing had been saved */
-        load();
+    load();
+    if (pad() & CONT_Y) {       /* held: as if nothing had been saved, but for the record */
+        i = setup.best;
+        menu_defaults();
+        setup.best = i;
     }
     pressed();
     for (;;) {
@@ -317,19 +466,40 @@ void menu_run(void) {
             continue;
         }
         const ITEM* t = &items[cursor];
-        s32 step = p & (CONT_DPAD_RIGHT | CONT_A) ? 1 : p & CONT_DPAD_LEFT ? -1 : 0;
+        s32 step = p & (CONT_DPAD_RIGHT | CONT_A) ? 1 : p & CONT_DPAD_LEFT ? -1 : 0, title = section_of(cursor);
         redraw = 1;
         note = "";
+        if (asked == 1 && p & CONT_A) {         /* to the question below */
+            line(ROWS - 2, "  Guardando...", 0x07E0);
+            if (!save()) {
+                asked = 2;
+                note = "  No se pudo guardar. Start: jugar igual";
+                continue;
+            }
+            p = CONT_START;
+        }
         if (p & CONT_START || (p & CONT_A && t->type == START)) {
+            if (!asked && memcmp(&setup, &kept, sizeof(setup)) && has_card()) {
+                asked = 1;
+                note = "  Cambios sin guardar. A: guardar  Start: no";
+                continue;
+            }
             if (!setup.arcade_hz || confirm_hz()) {
                 break;
             }
             setup.arcade_hz = 0;
             note = "  Quedo en 59.94 Hz";
-        } else if (p & (CONT_DPAD_UP | CONT_DPAD_DOWN)) {
-            do {
-                cursor = (cursor + (p & CONT_DPAD_UP ? ITEMS - 1 : 1)) % ITEMS;
-            } while (items[cursor].type == TITLE);
+            asked = 0;
+            continue;
+        }
+        asked = 0;
+        if (p & (CONT_Z | CONT_C)) {
+            cursor = section_step(title, p & CONT_C ? 1 : -1) + 1;
+        } else if (p & (CONT_DPAD_UP | CONT_DPAD_DOWN)) {       /* the row of the sections is one more */
+            i = section_end(title) - title;
+            cursor = title + (cursor - title + (p & CONT_DPAD_UP ? i - 1 : 1)) % i;
+        } else if (step && t->type == TITLE) {
+            cursor = section_step(title, step);
         } else if (step && t->type == BYTE) {
             u8* v = t->value;
             *v = (*v + t->count + step) % t->count;
@@ -341,12 +511,21 @@ void menu_run(void) {
             s32 to = *v + step;
             *v = to > t->count ? t->count : to < -t->count ? -t->count : to;
         } else if (p & CONT_A && t->type == SAVE) {
-            line(ROWS - 1, "  Guardando...", 0x07E0);
+            line(ROWS - 2, "  Guardando...", 0x07E0);
             i = save();
             note = i == 0 ? "  No se pudo guardar: hay memory card?" : "  Guardado";
         } else if (p & CONT_A && t->type == RESET) {
+            i = setup.best;
             menu_defaults();
+            setup.best = i;
             note = "  Valores por defecto (sin guardar)";
+        } else if (p & CONT_A && t->type == LEARN) {
+            note = learn(t->count) ? "  Botones cambiados" : "  Sin cambios";
+            vid_clear(0, 0, 0);
+        } else if (p & CONT_A && t->type == TRY) {
+            try_out();
+            vid_clear(0, 0, 0);
+            pressed();
         }
     }
     menu_tour = tour;

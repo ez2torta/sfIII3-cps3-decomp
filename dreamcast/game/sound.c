@@ -17,6 +17,7 @@
 #include "video.h"
 #include "sound.h"
 #include "load.h"
+#include "train.h"
 
 #define ALIGN(n) __attribute__((aligned(n)))
 #define VOICES 16
@@ -26,7 +27,8 @@
 #define RAM_FIRST 0x1000
 
 SOUND_STATS sound_stats;
-u32 sound_lower;
+u32 sound_lower, sound_lower_music, sound_lower_effects;
+s32 sound_alone;
 u32 hw_key_off;                 /* voices whose key was off at some time since the last tick */
 
 /* made by ../tools/mksnd.py: positions in list for each code, each fighter, and the common samples */
@@ -240,6 +242,9 @@ static s32 bring(u32 id) {
 static s32 ready(u32 id) {
     if (chosen[id]) {
         return stored[id];
+    }
+    if (train_tune[0]) {                /* a tune is being listened to: its samples stay where they are until it ends */
+        return present(id);
     }
     if (present(id) && (home[id] ? place[id].at != home[id] : place[id].at + place[id].size > limit) && !sounding(id)) {
         u32 n;
@@ -619,7 +624,7 @@ void sound_code(u32 code) {
     if (code >= 4096) {
         return;
     }
-    if (code >= 4000 || code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1) {
+    if (!sound_alone && (code >= 4000 || code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1)) {
         want_match();
     }
     if (MUSIC(code)) {          /* music: its first notes would be lost */
@@ -655,7 +660,7 @@ static void put_both(u32 v, u32 reg, u32 value) {
 /* 16 steps are half the volume */
 static u8 level_tbl[512];
 
-static u32 level(u32 volume) {
+static u32 level(u32 volume, u32 lower) {
     u32 oct = 0;
     volume &= 0xFFFF;
     if (volume & 0x8000) {              /* the chip driver takes it as signed, which the game never uses */
@@ -668,7 +673,7 @@ static u32 level(u32 volume) {
         volume <<= 1;
         oct += 16;
     }
-    oct += level_tbl[(volume - 0x4000) >> 5] + SOUND_QUIET + sound_lower;
+    oct += level_tbl[(volume - 0x4000) >> 5] + SOUND_QUIET + sound_lower + lower;
     return oct > 255 ? 255 : oct;
 }
 
@@ -738,6 +743,7 @@ static void voices_follow(void) {
 /* Voices whose sample is still on its way. One that the game lets go meanwhile sounds later for as long as it had. */
 #define TOO_LATE 45
 static u32 waiting, held;
+static u8 voice_lower[VOICES];
 static u32 wait_since[VOICES], wait_gate[VOICES], hold_until[VOICES];
 
 void sound_tick(void) {
@@ -831,6 +837,8 @@ void sound_tick(void) {
             key_now |= 1 << v;
             voice_ended &= ~(1 << v);
             voice_pos[v] = 0;
+            /* as the driver shares a voice: the music has it while no effect does. Its volume goes on until the next note */
+            voice_lower[v] = se_voice[v].status & 0x80 ? sound_lower_music : sound_lower_effects;
         }
         if (id == NONE || !(key_now >> v & 1)) {
             continue;
@@ -848,8 +856,8 @@ void sound_tick(void) {
             /* a voice that starts gets its key bit last of all, below */
             put_both(v, 0, ((voice_ended | start) >> v & 1 ? 0 : REG0_KEY) | (loops ? REG0_LOOP : 0) | REG0_8BIT | at >> 16);
             put_both(v, 0x18, pitch(r->pitch, half));
-            put(v * 2, 0x28, level(r->volume_left) << 8 | 0x20);
-            put(v * 2 + 1, 0x28, level(r->volume_right) << 8 | 0x20);
+            put(v * 2, 0x28, level(r->volume_left, voice_lower[v]) << 8 | 0x20);
+            put(v * 2 + 1, 0x28, level(r->volume_right, voice_lower[v]) << 8 | 0x20);
         }
     }
     /* The note before is still fading in its channels, and they go on through the sample. When one reaches the end, or the

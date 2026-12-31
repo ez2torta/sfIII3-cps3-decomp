@@ -313,6 +313,7 @@ static s32 gating;
 static s32 plan_job(u32 least) {
     u32 i, n, w;
     video_pass();
+    sound_keep(train_tune);
     for (i = 0; i < PLAN && plan[i]; i++) {
         n = plan[i] - 1;
         if (n >= FIGHTER) {

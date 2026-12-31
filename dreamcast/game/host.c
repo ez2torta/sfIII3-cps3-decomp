@@ -493,6 +493,10 @@ void plat_frame(void) {
     if (force_hands_off) {
         p1 = p2 = sys = kicks = 0;
     }
+    if (getenv("PADGONE")) {            /* the pad of player 1 goes in this frame, for two seconds */
+        u32 at = atoi(getenv("PADGONE"));
+        pads_gone = hw_frame >= at && hw_frame < at + 120;
+    }
     if (tour_mode == 4) {
         show_frame((u16*)hw_io_reg);
         train_controls((u16*)hw_io_reg);
@@ -618,6 +622,11 @@ int main(int argc, char** argv) {
     hw_init();
     reset_entry();
     return 0;
+}
+
+s32 plat_keep(const s8* options, u32 best) {
+    fprintf(stderr, "KEEP %s best %u at %u\n", options ? "options" : "-", best, hw_frame);
+    return 1;
 }
 
 void plat_home(void) {

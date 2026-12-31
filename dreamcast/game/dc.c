@@ -275,6 +275,15 @@ void plat_home(void) {
     arch_reboot();
 }
 
+s32 plat_keep(const s8* options, u32 best) {
+    s32 ok;
+    sound_hush();
+    load_wait();
+    ok = menu_keep(options, best);
+    sound_waited = 1;           /* the game stood still: that time is not made up for */
+    return ok;
+}
+
 /* the menu, and what it chose; the builds for tests go straight to the game */
 static void settings(void) {
 #if defined(SCRIPT) || defined(FORCE) || defined(VIDEO)
@@ -291,7 +300,14 @@ static void settings(void) {
     video_lines();
     size_now = setup.size;
     scanlines = setup.scanlines;
-    sound_lower = setup.volume == 3 ? 32 : setup.volume == 2 ? 16 : setup.volume == 1 ? 7 : 0;
+    static const u8 lower[] = { 0, 7, 16, 32, 255 };
+    sound_lower = lower[setup.volume];
+    sound_lower_music = lower[setup.music];
+    sound_lower_effects = lower[setup.effects];
+    if (setup.trained && !menu_tour) {          /* the tests are always the same */
+        train_kept(setup.train);
+    }
+    train_best = setup.best;
     memcpy(hw_setting, setup.game, sizeof(hw_setting));
 #ifdef TOUR
     menu_tour = TOUR;
@@ -1262,6 +1278,30 @@ static void read_controls(u16* io) {
 #define TRIGGER 160     /* of 255 */
 /* X Y L punches, A B R kicks, unless the menu says otherwise; Start starts, both triggers and Start is a coin. The arcade stick has Z for L and C for R; it
  * has no triggers, and Flycast says that they are at 128. */
+
+/* A pad is a player's for as long as the console is on: if it goes, the other does not take its place. One in a port that is
+ * nobody's is for the first player without a pad, so that it may be moved to another port */
+static cont_state_t* player_pad(s32 n) {
+    static s8 port[2] = { -1, -1 };
+    maple_device_t* dev;
+    s32 p;
+    if (port[n] < 0 || !(dev = maple_enum_dev(port[n], 0)) || !(dev->info.functions & MAPLE_FUNC_CONTROLLER)) {
+        pads_gone |= port[n] >= 0 ? 1 << n : 0;
+        for (p = 0; p < MAPLE_PORT_COUNT; p++) {
+            dev = maple_enum_dev(p, 0);
+            if (dev && dev->info.functions & MAPLE_FUNC_CONTROLLER && p != port[!n]) {
+                port[n] = p;
+                break;
+            }
+        }
+        if (p == MAPLE_PORT_COUNT) {
+            return 0;
+        }
+    }
+    pads_gone &= ~(1 << n);
+    return (cont_state_t*)maple_dev_status(dev);
+}
+
 static void read_controls(u16* io) {
     static const u8 lk[2] = { 0x08, 0x10 }, mk[2] = { 0x04, 0x20 };
     /* Both triggers and Start: let go, they are a coin, a short pulse, because the game takes a switch held for 50 frames
@@ -1272,15 +1312,18 @@ static void read_controls(u16* io) {
     u32 sys = 0, p[2] = { 0, 0 }, kicks = 0;
     s32 n;
     for (n = 0; n < 2; n++) {
-        maple_device_t* dev = maple_enum_type(n, MAPLE_FUNC_CONTROLLER);
-        cont_state_t* c = dev ? (cont_state_t*)maple_dev_status(dev) : 0;
+        cont_state_t* c = player_pad(n);
+        s32 reach = stick_reach[setup.stick];           /* 255: never */
         if (!c) {
             continue;
         }
-        if (c->buttons & CONT_DPAD_UP || (setup.stick && c->joyy < -48)) p[n] |= 1;
-        if (c->buttons & CONT_DPAD_DOWN || (setup.stick && c->joyy > 48)) p[n] |= 2;
-        if (c->buttons & CONT_DPAD_LEFT || (setup.stick && c->joyx < -48)) p[n] |= 4;
-        if (c->buttons & CONT_DPAD_RIGHT || (setup.stick && c->joyx > 48)) p[n] |= 8;
+        if (c->buttons & CONT_DPAD_UP || c->joyy < -reach) p[n] |= 1;
+        if (c->buttons & CONT_DPAD_DOWN || c->joyy > reach) p[n] |= 2;
+        if (c->buttons & CONT_DPAD_LEFT || c->joyx < -reach) p[n] |= 4;
+        if (c->buttons & CONT_DPAD_RIGHT || c->joyx > reach) p[n] |= 8;
+        /* no lever goes both ways at once, and the game was not made for it: none of the two */
+        if ((p[n] & 3) == 3) p[n] &= ~3;
+        if ((p[n] & 12) == 12) p[n] &= ~12;
         if (pulse[n]) {
             pulse[n]--;
             sys |= 0x100 << n;

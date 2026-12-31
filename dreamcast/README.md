@@ -42,18 +42,19 @@ Si agregas `sfiii2.zip` o `sfiii.zip` después de haber compilado, corre `dreamc
 
 ## Menú inicial
 
-Antes del juego salen los ajustes. **Arriba/abajo** elige, **izquierda/derecha** cambia, **Start** juega.
+Antes del juego salen los ajustes, en secciones. **L/R** (Z/C en palanca) cambia de sección; también se puede subir hasta la
+fila de las secciones y usar izquierda/derecha. **Arriba/abajo** elige, **izquierda/derecha** cambia, **Start** juega.
 
 | Sección | Opciones |
 |---|---|
-| Modo | arcade, ENTRENAMIENTO, EVENTO ESPECIAL, SURVIVAL |
-| Imagen | frecuencia (59.94 o 59.60 Hz del arcade), señal de TV, tamaño, ancho de dibujo, scanlines, posición |
-| Pruebas de velocidad | peleas solas y comparaciones de dibujo |
-| Sonido | salida, volumen, sonido en la demo |
-| Juego | créditos, dificultad, daño, reloj, rounds, bonus stages, modo evento del arcade |
-| Controles | palanca analógica y botones de cada jugador |
-| Ajustes | guardar en la memory card, volver a los valores por defecto |
+| INICIO | modo (arcade, ENTRENAMIENTO, EVENTO ESPECIAL, SURVIVAL), guardar en la memory card, valores por defecto |
+| IMAGEN | frecuencia (59.94 o 59.60 Hz del arcade), señal de TV, tamaño, ancho de dibujo, scanlines, posición |
+| SONIDO | volumen general, de la música y de los golpes y voces; salida, sonido en la demo |
+| REGLAS | créditos, dificultad, daño, reloj, rounds, bonus stages, modo evento del arcade |
+| MANDOS | configurar los botones de cada jugador apretándolos, probarlos, recorrido de la palanca analógica |
+| AVANZADO | peleas solas y comparaciones de dibujo |
 
+- Si hay cambios sin guardar y una memory card, Start pregunta antes: **A** los guarda, **Start** otra vez juega sin guardar.
 - La frecuencia del arcade (59.60 Hz) se muestra primero y queda solo si aprietas **A**: no toda pantalla la acepta.
 - **Y** apretado al arrancar ignora los ajustes guardados.
 
@@ -76,9 +77,14 @@ Antes del juego salen los ajustes. **Arriba/abajo** elige, **izquierda/derecha**
 Con gatillos + Start apretados, izquierda/derecha cambia el tamaño de la imagen y arriba/abajo las scanlines. Los botones
 se pueden reasignar en el menú inicial.
 
+Cada control se queda con su jugador: si uno se desconecta, el otro no ocupa su lugar, y se puede volver a enchufar en
+cualquier puerto libre. En entrenamiento, evento y survival, desconectar un control en la pelea abre el menú. Direcciones opuestas a la vez
+(izquierda y derecha, arriba y abajo) se anulan, como en una palanca.
+
 ## Entrenamiento
 
-El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú:
+El control 1 elige a los dos peleadores. **Start** en la pelea abre el menú, de cuatro páginas (L/R
+cambia de página). "GUARDAR OPCIONES" las deja en la memory card para la próxima vez, salvo el ejercicio y las grabaciones:
 
 - **En pantalla:** cajas de golpe, medidor de cuadros (sale, activo, recupera, ventaja), historial de botones, daño, combo
   y mareo.
@@ -105,7 +111,7 @@ Cargar la situación recupera posiciones, cámara, vida, súper y mareo, no lo q
 ## Evento especial
 
 Peleas entre dos controles o contra la CPU, eligiendo escenario (también al azar), música y rounds, con revancha o vuelta
-a la selección. "PAUSA EN PELEA: NO" pide mantener Start 2 segundos, para que nadie pause sin querer. Los escenarios y la
+a la selección. En la lista de música, **A** toca el tema elegido (solo en la selección de personajes). "PAUSA EN PELEA: NO" pide mantener Start 2 segundos, para que nadie pause sin querer. Los escenarios y la
 música de 2nd Impact se pueden quitar de las listas.
 
 En la lista de música están además los otros 12 temas de 2nd Impact, como "2I TEMA 1" a "2I TEMA 12": falta ponerles nombre.
@@ -117,7 +123,7 @@ animaciones propias.
 
 Una pelea tras otra contra la CPU, a un round, con rivales al azar (sin Gill). Eliges peleador y super al empezar y los
 mantienes; pasas a la siguiente con la vida que te quedó más un 30%. Al perder se muestra cuántas ganaste y tu mejor marca,
-que se olvida al apagar. El menú de pausa permite elegir escenario, música, volver a elegir peleador o salir.
+que queda en la memory card. El menú de pausa permite elegir escenario, música, volver a elegir peleador o salir.
 
 ## Probar el rendimiento
 
