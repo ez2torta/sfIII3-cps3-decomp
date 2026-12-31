@@ -34,6 +34,7 @@ void video_chr_dma(u32 ctrl, u32 dst, u32 src);
 void video_color_dma(u32 src, u32 dst, u32 count, u32 fade);
 void video_preload(u32 first, u32 count);       /* pages to have in memory before they are needed */
 void video_fighter(u32 group);                  /* the most used graphics of a fighter, and those of every match */
+u32 video_packed_first(u32 group);             /* the first page of its tiles made ready, 0 if it has none now */
 u8* video_lend(u32 pages);                      /* the last pages of that memory for another use, from now on; 0: all back */
 s32 video_draw(void);                           /* the frame, from hw.h's memories; 0 if left for the next */
 s32 video_idle(void);                           /* a little work ahead (0.5 ms); 0 if there is none */

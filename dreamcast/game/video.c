@@ -315,6 +315,11 @@ static void packed_choose(u32 group) {
     packed_changed();
 }
 
+/* the first page of a fighter's tiles made ready; 0 if it goes without them in this match */
+u32 video_packed_first(u32 group) {
+    return packed_on >> group & 1 ? fighter_packed[group][0][0] : 0;
+}
+
 static const u16* pages_of(u32 group, u32 tier) {
     return packed_on >> group & 1 ? fighter_packed[group][tier] : fighter_pages[group][tier];
 }

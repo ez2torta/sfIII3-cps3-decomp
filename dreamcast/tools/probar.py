@@ -13,9 +13,22 @@ LOGS = os.path.join(OUT, "pruebas")
 PORT = {"video.c", "sound.c", "load.c", "kernel.c", "train.c", "tour.c", "force.c"}
 SELECT, FIGHT, ENDING, BONUS = "G1.1", "G1.2", "G1.8", "G1.9"
 # pictures that wait for the disc in fights, known on 2026-12-31; every other case has none. Lower them when they get better
-HEAVY_WAITS = {5: 2, 6: 5, 7: 4}
-ARCADE_WAITS = {11: 8, 12: 7, 13: 7}
+HEAVY_WAITS = {}
+ARCADE_WAITS = {11: 6, 12: 4, 13: 5}
 NEW_WAITS = 0
+# event mode: both ready, a few blows by player 1 or none, and nobody touches anything until the time is over
+TIME_OVER = """
+0 0 0 0 0; 800 0 0 1000 0; 804 0 0 0 0; 830 8 0 0 0; 837 8 10 0 4; 841 0 0 0 0; 859 1 0 0 0; 866 1 10 0 2; 870 0 0 0 0; 886 4 4 0
+0; 893 4 4 0 4; 897 0 0 0 0; 913 2 2 0 0; 920 2 42 0 4; 924 0 0 0 0; 935 8 4 0 0; 942 8 4 400 2; 946 0 0 0 0; 955 0 4 0 0; 962 10
+4 400 0; 966 0 0 0 0; 975 4 0 0 0; 982 4 0 0 8; 986 0 0 0 0; 1001 0 2 0 0; 1008 0 2 0 8; 1012 0 0 0 0; 1028 8 4 0 0; 1035 48 14 0
+0; 1039 0 0 0 0; 1051 4 2 0 0; 1058 4 2 0 2; 1062 0 0 0 0; 1077 2 0 0 0; 1084 2 40 0 8; 1088 0 0 0 0; 1100 0 0 0 0; 1200 8 0 0 0;
+1290 0 0 0 0; 1300 10 0 0 0; 1304 0 0 0 0; 1345 8 0 0 0; 1355 0 0 0 0; 1365 40 0 0 0; 1369 0 0 0 0; 1410 8 0 0 0; 1420 0 0 0 0;
+1430 10 0 0 0; 1434 0 0 0 0; 1475 8 0 0 0; 1485 0 0 0 0; 1495 40 0 0 0; 1499 0 0 0 0; 1540 8 0 0 0; 1550 0 0 0 0; 1560 10 0 0 0;
+1564 0 0 0 0; 1605 8 0 0 0; 1615 0 0 0 0; 1625 40 0 0 0; 1629 0 0 0 0; 1670 8 0 0 0; 1680 0 0 0 0; 1690 10 0 0 0; 1694 0 0 0 0;
+1735 8 0 0 0; 1745 0 0 0 0; 1755 40 0 0 0; 1759 0 0 0 0; 1800 8 0 0 0; 1810 0 0 0 0; 1820 10 0 0 0; 1824 0 0 0 0; 1865 8 0 0 0;
+1875 0 0 0 0; 1885 40 0 0 0; 1889 0 0 0 0; 1930 8 0 0 0; 1940 0 0 0 0"""
+TIE_FROM = 1300      # without what comes after this frame it is a tie
+TIE_WAITS = {(5, 6): 2, (6, 16): 2}
 STAGE_PAIRS = ((2, 11), (1, 4), (8, 9), (16, 17), (7, 2), (20, 12), (10, 3))
 
 
@@ -31,6 +44,16 @@ def script(seed, frames, two=0, quiet=0):
             with open(path, "w") as f:
                 for at, p1, p2, system, kicks in lines:
                     print(at, p1, p2, system if int(at) < 1100 else "0", kicks, file=f)
+    return path
+
+
+def time_over(tie):
+    path = os.path.join(LOGS, f"entrada-0-{int(tie)}.txt")
+    lines = [x.strip() for x in TIME_OVER.replace("\n", " ").split(";")]
+    if tie:
+        lines = [x for x in lines if int(x.split()[0]) < TIE_FROM] + [f"{TIE_FROM} 0 0 0 0"]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
     return path
 
 
@@ -115,6 +138,9 @@ class Twin:
         return why, f"{self.frames} cuadros iguales"
 
 
+EVENT_TIME = {"EVENT": "1", "TRAIN": "20:0 21:0 22:1"}
+
+
 def short_round():
     yield Twin("arcade = consola, un jugador", 4000, 11)
     yield Twin("arcade = consola, dos jugadores", 4000, 12, 1)
@@ -126,6 +152,7 @@ def short_round():
     yield Case("bonus del auto", 5000, "-f", "2", "0", seed=11, scenes=(FIGHT, BONUS))
     yield Case("final de un peleador", 5000, "-f", "10", "2", seed=11, scenes=(FIGHT, ENDING))
     yield Case("pelea pesada 1", 3600, env={"TOUR": "1"}, waits=0)
+    yield Case("se acaba el tiempo, Necro y Hugo", 7900, "-i", time_over(False), env=dict(EVENT_TIME, PAIR="5,6"), waits=0)
     yield Case("survival", 3000, seed=11, quiet=1, env={"TRAIN": "x", "SURVIVAL": "1"})
 
 
@@ -142,6 +169,10 @@ def long_round():
         yield Case(f"imagen, supers de la pelea pesada {match + 1}", frames, env={"TOUR": "1", "FROM": str(match)}, exact=True)
     for match in range(1, 12):
         yield Case(f"pelea pesada {match + 1}", 5200, env={"TOUR": "1", "FROM": str(match)}, waits=HEAVY_WAITS.get(match + 1, 0))
+    for a, b in ((6, 5), (6, 16), (16, 6), (17, 6)):
+        yield Case(f"se acaba el tiempo, {a} contra {b}", 7900, "-i", time_over(False), env=dict(EVENT_TIME, PAIR=f"{a},{b}"), waits=0)
+    for a, b in ((5, 6), (6, 16), (4, 9), (17, 5)):
+        yield Case(f"empate y jueces, {a} contra {b}", 7900, "-i", time_over(True), env=dict(EVENT_TIME, PAIR=f"{a},{b}"), waits=TIE_WAITS.get((a, b), 0))
     yield Case("bonus de los balones", 5000, "-f", "5", "0", seed=11, scenes=(FIGHT, BONUS))
     for who in range(21):
         yield Case(f"final {who}", 9000, "-f", "10", str(who), seed=11, scenes=(FIGHT, ENDING))

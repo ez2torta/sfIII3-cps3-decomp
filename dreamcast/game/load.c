@@ -141,7 +141,12 @@ static u32 over;         /* the match has been decided */
 static u32 judging;      /* the judges' pages have been read: they are kept until the round is left */
 /* The judges of a tied round: their word is on screen during the fight, the rest comes behind a black screen. */
 static const u16 verdict[] = { 1390, 3, 1420, 1, 0 };
-static const u16 judges[] = { 952, 1, 954, 3, 886, 1, 945, 1, 1393, 1, 2198, 1, 3642, 1, 3683, 4, 0 };
+static const u16* judges(void) {
+    static u16 pages[] = { 952, 1, 954, 3, 886, 1, 945, 1, 1393, 1, 0, 4, 0 };
+    u32 first = video_packed_first(20);     /* the effects of every match; their number changes with what mktiles.py packs */
+    pages[10] = first ? first + 8 : 0;
+    return pages;
+}
 
 /* the two of the match, and what the art of one brings */
 static void add_pair(void) {
@@ -223,11 +228,24 @@ static void plan_game(void) {
 }
 
 /* Pages that the program shows by itself, in no animation of their fighter's, late in a round: with two large fighters they
- * had been pushed out by then. They are kept with the fight. */
+ * had been pushed out by then. They are kept with the fight. Counted from the fighter's first one: the numbers themselves change
+ * with each stage that mktiles.py adds, and a list of them had come to name other fighters'. */
 static const u16* late_pages(u32 p) {
-    static const u16 necro[] = { 2648, 1, 2662, 1, 2666, 1, 2671, 4, 2775, 1, 2780, 4, 0 }, hugo[] = { 2757, 3, 2764, 3, 2770, 2, 2867, 2, 2873, 3, 2880, 1, 0 }, makoto[] = { 3435, 3, 3544, 3, 0 }, none[] = { 0 };
-    return My_char[p] == PL_NECRO ? necro : My_char[p] == PL_HUGO ? hugo : My_char[p] == PL_KARATE ? makoto : none;
+    static const u8 necro[] = { 63, 1, 77, 1, 81, 1, 86, 4, 0 }, hugo[] = { 83, 2, 89, 3, 96, 1, 0 }, makoto[] = { 75, 3, 0 }, chun_li[] = { 78, 1, 0 }, none[] = { 0 };
+    static u16 pages[2][10];
+    const u8* from = My_char[p] == PL_NECRO ? necro : My_char[p] == PL_HUGO ? hugo : My_char[p] == PL_KARATE ? makoto : My_char[p] == PL_CHUN ? chun_li : none;
+    u32 first = from[0] ? video_packed_first(group_of(My_char[p])) : 0, i;
+    for (i = 0; first && from[i]; i += 2) {
+        pages[p][i] = first + from[i];
+        pages[p][i + 1] = from[i + 1];
+    }
+    pages[p][i] = 0;
+    return pages[p];
 }
+
+/* the people who run past while the fighters are presented in stage 9: wanted until the first round begins */
+static const u16 passers[] = { 1457, 2, 0 };
+#define PASSERS (bg_w.stage == 9 && !Allow_a_battle_f && !PL_Wins[0] && !PL_Wins[1])
 
 static void plan_video(void) {
     u32 i;
@@ -244,8 +262,11 @@ static void plan_video(void) {
         video_plan_pages(verdict, WORTHS - 1);
         video_plan_pages(late_pages(0), WORTHS - 1);
         video_plan_pages(late_pages(1), WORTHS - 1);
+        if (bg_w.stage == 9) {
+            video_plan_pages(passers, 1);
+        }
         if (judging) {                  /* or what is planned once the match is decided would push them out */
-            video_plan_pages(judges, WORTHS - 1);
+            video_plan_pages(judges(), WORTHS - 1);
         }
     }
     for (i = 0; i < PLAN && plan[i]; i++) {
@@ -326,7 +347,8 @@ static s32 plan_job(u32 least) {
         }
     }
     if (G_No0 == G0_GAME && G_No1 == G1_FIGHT
-        && (video_pages_ahead(verdict, &job) || video_pages_ahead(late_pages(0), &job) || video_pages_ahead(late_pages(1), &job))) {
+        && (video_pages_ahead(verdict, &job) || video_pages_ahead(late_pages(0), &job) || video_pages_ahead(late_pages(1), &job)
+            || judging && video_pages_ahead(judges(), &job) || PASSERS && video_pages_ahead(passers, &job))) {
         return 1;
     }
     for (w = WORTHS - 2; w >= least; w--) {
@@ -393,8 +415,8 @@ static s32 judges_gate(void) {
     done = 1;
     judging = 1;
     load_wait();
-    video_plan_pages(judges, WORTHS - 1);
-    for (i = 0; i < 60 && video_pages_ahead(judges, &job); i++) {
+    video_plan_pages(judges(), WORTHS - 1);
+    for (i = 0; i < 60 && video_pages_ahead(judges(), &job); i++) {
         busy = 1;
         lb_start(&job);
         plat_loading(i);

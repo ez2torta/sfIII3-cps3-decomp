@@ -148,11 +148,15 @@ bench). Controller 1 picks both fighters; Start in a fight opens its menu. `prep
 - "GUARDAR SITUACION" / "CARGAR SITUACION" (training): the two places, the camera, life, super art and stun; not what the fighters
   are doing, for which the whole memory of the game would be needed. Loading holds them there, and the camera in its place, for a moment; the
   loaded life is the one refilled until "VIDA" is changed, and a recording begins again. Forgotten at the player select.
-- Late in a round Necro, Hugo and Makoto show pages that are in none of their animations (`late_pages` in `load.c`); with two
+- Late in a round Necro, Hugo, Makoto and Chun-Li show pages that are in none of their animations (`late_pages` in `load.c`); with two
   large fighters they had been pushed out by then. PC bench, 58 matches decided by time over with a winner: no waiting picture.
-  A tied round with two large fighters can still wait, the memory is full.
+  A tied round with two large fighters can still wait, the memory is full. These lists, and the judges', count from the first
+  page of the fighter (`video_packed_first`): the numbers of the pages made ready change each time `mktiles.py` packs something
+  more, and numbers written down had come to name other fighters' pages. The people who run past in stage 9 (`passers`) are
+  read before the first round.
 - The judges of a tied round (`judges_gate` in `load.c`): the word "JUDGEMENT" and their cards are read with the fight, the
-  rest while the screen is black before they come on, which stays black until it is in. Nothing is read ahead after that.
+  rest while the screen is black before they come on, which stays black until it is in. What is read ahead after that
+  leaves theirs in place.
 - "PAUSA EN PELEA" NO: a press of Start does nothing in a fight, the menu opens when it is held for 2 seconds. "ESCENARIO" AL AZAR
   (event only) draws one at each player select, never the one before; rematches keep it.
 - "VOLVER AL MENU INICIAL" starts the console again. On a TV in 240p the first menu uses the training mode's letters.
