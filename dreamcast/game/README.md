@@ -236,6 +236,8 @@ What effects, super art flashes, stages and menus use stays in memory.
 
 ## How it is checked
 
+`../build.sh probar` runs all the checks of the PC bench (`../tools/probar.py`: short round, or `probar todo`), except those against MAME.
+
 `HOST=be` keeps the arcade's byte order and needs no byte-order edits, so it is the reference. Every frame, both PC
 builds print the game state and check sums of sprite RAM, text RAM, video registers and DMA requests; the
 first line that differs is a bug. The Dreamcast prints the same line.

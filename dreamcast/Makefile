@@ -1,5 +1,5 @@
 # The same as build.sh, for who has make. From this folder: make, make discos, make ayuda
-.PHONY: normal medidor diagnostico discos pc revisar limpiar ayuda
+.PHONY: normal medidor diagnostico discos pc probar probar-todo revisar limpiar ayuda
 
 normal:
 	./build.sh normal
@@ -11,6 +11,10 @@ discos:
 	./build.sh todos
 pc:
 	./build.sh pc
+probar:
+	./build.sh probar
+probar-todo:
+	./build.sh probar todo
 revisar:
 	./build.sh revisar
 limpiar:

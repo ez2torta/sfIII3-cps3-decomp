@@ -11,6 +11,8 @@ Uso: dreamcast/build.sh [qué]
   diagnostico   comprueba sus propias copias y muestra contadores
   todos         los tres
   pc            el juego en PC, sin pantalla, para las comprobaciones
+  probar        compila lo anterior y corre todas las comprobaciones cortas (un minuto, más compilar)
+  probar todo   también las largas: los 21 escenarios y finales, peleas pesadas y juegos completos
   revisar       solo revisa las ROMs y Docker
   limpiar       borra lo compilado (deja los discos ya armados)
 
@@ -59,13 +61,19 @@ if [ "$what" = inner-dc ]; then
     exit 0
 fi
 
-if [ "$what" = inner-pc ]; then
+if [ "$what" = inner-pc ] || [ "$what" = inner-probar ]; then
     log=/repo/build/dreamcast/build.log
     mkdir -p /repo/build/dreamcast
     cd /repo/dreamcast/game
-    logged -s HOST=le prep
-    logged -s -j"$J" HOST=le
-    exit 0
+    [ "$what" = inner-pc ] && hosts=le || hosts="le be san"
+    for h in $hosts; do
+        echo "== compilando $h"
+        logged -s HOST="$h" prep
+        logged -s -j"$J" HOST="$h"
+    done
+    [ "$what" = inner-pc ] && exit 0
+    shift
+    exec python3 -B ../tools/probar.py "$@"
 fi
 
 # ---- on the computer
@@ -85,6 +93,11 @@ run() {
     docker run --rm --network none -e J="$J" -v "$ROOT:/repo" "$@"
 }
 
+# the image of the PC bench, made the first time (needs the network)
+pc_image() {
+    docker image inspect "$PC_IMAGE" >/dev/null 2>&1 || docker build -t "$PC_IMAGE" - < "$ROOT/dreamcast/tools/Dockerfile.pc"
+}
+
 case $what in
     normal | medidor | diagnostico | todos)
         check
@@ -96,9 +109,15 @@ case $what in
         ;;
     pc)
         check
-        docker image inspect "$PC_IMAGE" >/dev/null 2>&1 || docker build -t "$PC_IMAGE" - < "$ROOT/dreamcast/tools/Dockerfile.pc"
+        pc_image
         run "$PC_IMAGE" sh /repo/dreamcast/build.sh inner-pc
         echo "Listo: build/dreamcast/game-le"
+        ;;
+    probar)
+        check
+        pc_image
+        shift
+        run "$PC_IMAGE" sh /repo/dreamcast/build.sh inner-probar "$@"
         ;;
     revisar)
         check
@@ -107,7 +126,7 @@ case $what in
     limpiar)
         # by name: other things may live in build/dreamcast. Through Docker, as the files are root's
         run "$IMAGE" sh -c 'cd /repo/build/dreamcast 2>/dev/null || exit 0
-            rm -rf obj-dc obj-le obj-be obj-san gen-dc gen-le gen-be gen-san disc
+            rm -rf obj-dc obj-le obj-be obj-san gen-dc gen-le gen-be gen-san disc pruebas
             rm -f game-dc game-dc.* game-le game-be game-san gfx.bin gfxsums.bin packed.h extra.h extra_samples.h extra_sets.txt \
                 snd-le.bin snd-be.bin cg-le.bin cg-be.bin cgchar-le.bin cgchar-be.bin cgall-dc.bin cgall-le.bin cgall-san.bin build.log'
         echo "Limpio."

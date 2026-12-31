@@ -132,7 +132,17 @@ Las columnas `late` y `time` cuentan las imágenes repetidas por atraso; `page`,
 
 ## Pruebas en PC
 
+    dreamcast/build.sh probar          # las cortas: un minuto, más lo que tarde en compilar
+    dreamcast/build.sh probar todo     # también las largas: unos 15 minutos
+
+Una línea por prueba, y termina con error si alguna falla; los registros de las que fallan quedan en
+`build/dreamcast/pruebas/`. Comprueban que el juego sea igual, cuadro a cuadro, al que conserva el orden de bytes del arcade; que
+no haya accesos a memoria que la consola no perdona; que la imagen sea exacta; que las peleas no esperen al disco más que hoy (los topes están en `tools/probar.py`), y que
+bonus, finales, survival y demás lleguen hasta donde deben. `-k texto` corre solo las que llevan ese texto en el nombre (o varios, con comas), y
+`-j n` cuántas a la vez. La velocidad en la consola no se puede comprobar así: para eso está el disco medidor.
+
     dreamcast/build.sh pc
+
 
 Arma `build/dreamcast/game-le`, el juego sin pantalla, para comprobar que un cambio no altera el juego ni el dibujo. Cómo se
 usa: [`game/README.md`](game/README.md), "How it is checked".

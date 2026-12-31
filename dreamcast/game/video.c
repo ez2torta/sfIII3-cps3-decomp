@@ -1483,7 +1483,7 @@ static void whole_end(void) {
 static void whole_draw(u32 no) {
     const UNDER* u = &under[no];
     u32 k = under_quad[no];
-    QUAD* q = &quads[k];
+    QUAD* q = k < QUAD_EMPTY ? &quads[k] : 0;
     s32 s;
     if (parts < PARTS) {
         part[parts].under = no; part[parts].batch = batch;
