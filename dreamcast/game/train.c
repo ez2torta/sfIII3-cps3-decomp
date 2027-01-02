@@ -1325,7 +1325,7 @@ static void help_draw(void) {
 static void charge_draw(void) {
     static const char* const name[2] = { "CARGA ABAJO", "CARGA ATRAS" };
     static const s8 way[2] = { CMD_LV_DOWN, CMD_LV_BACK };
-    s32 k, i, y = IS(O_HELP) ? 98 : 56;
+    s32 k, i, y = IS(O_HELP) ? 98 : IS(O_DRILL) && IS(O_DIST) ? 65 : 56;     /* under the distance, in a drill */
     for (k = 0; k < 2; k++) {
         s32 has = 0, best = 0, charged = 0, loose = 0;
         for (i = CMD_SA_GROUND; i < CMD_SLOTS; i++) {
@@ -1364,8 +1364,9 @@ static void charge_draw(void) {
 
 static void distance_draw(void) {
     s32 d = plw[0].wu.xyz[0].disp.pos - plw[1].wu.xyz[0].disp.pos;
-    fill(154, 45, 238, 54, GROUND);
-    number(d < 0 ? -d : d, text("DISTANCIA ", 156, 46, GREY), 46, WHITE, 0);
+    s32 y = IS(O_DRILL) ? 55 : 46;      /* a drill counts on the line at 46 */
+    fill(154, y - 1, 238, y + 8, GROUND);
+    number(d < 0 ? -d : d, text("DISTANCIA ", 156, y, GREY), y, WHITE, 0);
 }
 
 static void counter_watch(void);
