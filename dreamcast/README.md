@@ -48,6 +48,7 @@ Esto todavía se está probando. Los problemas se reportan en los issues de
 ## Sin Docker: el builder web
 
 [`web/`](web/README.md) es una página estática que arma el mismo disco en el navegador, a partir de tus zips.
+Está publicada en <https://ez2torta.github.io/3rdstrike-dc/>.
 
 ## Menú inicial
 
