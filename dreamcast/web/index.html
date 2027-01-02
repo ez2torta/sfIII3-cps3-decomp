@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arma tu disco: 3rd Strike para Dreamcast (beta)</title>
+<style>
+  :root { color-scheme: light dark; --borde: #8886; }
+  [hidden] { display: none !important; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; line-height: 1.25; }
+  .beta { border: 2px solid #d90; border-radius: .5rem; padding: .5rem 1rem; }
+  #soltar { display: block; border: 2px dashed var(--borde); border-radius: .5rem; padding: 2rem 1rem; text-align: center; cursor: pointer; }
+  #soltar.encima { border-color: #06c; }
+  table { border-collapse: collapse; width: 100%; }
+  td { border-bottom: 1px solid var(--borde); padding: .25rem .5rem; vertical-align: top; }
+  button, a.boton { font: inherit; padding: .5rem 1.5rem; display: inline-block; margin-top: 1rem; }
+  #registro { white-space: pre-wrap; font: 13px/1.4 ui-monospace, monospace; max-height: 14rem; overflow: auto; border-top: 1px solid var(--borde); }
+  .mal { color: #c22; } .bien { color: #182; }
+</style>
+</head>
+<body>
+<h1>Street Fighter III 3rd Strike para Dreamcast</h1>
+<div class="beta">
+  <strong>Versión beta.</strong> Todavía se está probando y puede fallar. Reporta los problemas en los
+  <a href="https://github.com/ez2torta/3rdstrike-dc/issues" rel="noopener">issues del repositorio</a>.
+</div>
+<p>Esta página arma el disco <strong>en tu computador</strong> a partir de tus ROMs de CPS3. No se sube ningún archivo a ninguna parte.</p>
+<table>
+  <tr><td><code>sfiii3</code> y <code>sfiii3nr1</code></td><td>obligatorios</td></tr>
+  <tr><td><code>sfiii2</code></td><td>opcional: escenarios y música de 2nd Impact</td></tr>
+  <tr><td><code>sfiii</code></td><td>opcional: escenarios de New Generation</td></tr>
+</table>
+<p>Son los zips de MAME. El nombre no importa: cada chip se reconoce por su contenido. Conviene un computador con al menos 4&nbsp;GB de RAM; tarda unos minutos.</p>
+<label id="soltar">Suelta aquí tus zips, o haz clic para elegirlos<input id="archivos" type="file" accept=".zip" multiple hidden></label>
+<table id="juegos"></table>
+<p><label><input type="checkbox" id="medidor"> Con el medidor de rendimiento en pantalla (para reportar tirones en un video)</label></p>
+<button id="armar" disabled>Armar el disco</button>
+<p id="estado" role="status"></p>
+<a id="bajar" class="boton" hidden>Descargar el disco (.cdi)</a>
+<div id="registro"></div>
+<p><small>El disco contiene datos de tus ROMs: es para tu uso, no lo distribuyas. Proyecto sin relación con Capcom. Código bajo
+<a href="LICENSE.txt">AGPL-3.0</a>, <a href="https://github.com/ez2torta/sfIII3-cps3-decomp/tree/dreamcast-port" rel="noopener">fuentes</a>.</small></p>
+<script type="module" src="app.js"></script>
+</body>
+</html>

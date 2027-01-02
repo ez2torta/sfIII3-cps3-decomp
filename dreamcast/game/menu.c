@@ -319,7 +319,7 @@ static void draw(s32 cursor, const char* note) {
     char s[80] = "";
     top = end - first > rows && cursor - first >= rows - 1 ? cursor - rows + 2 : first;
     top = top + rows > end && end - first > rows ? end - rows : top;
-    line(0, "  3RD STRIKE", 0xFFFF);
+    line(0, "  3RD STRIKE  -  VERSION BETA", 0xFFFF);
     for (i = 0; i < ITEMS; i++) {
         if (items[i].type == TITLE) {
             snprintf(s + strlen(s), sizeof(s) - strlen(s), i == title ? "[%s]" : i && section_step(i, -1) == title ? "%s" : " %s", items[i].name);
@@ -437,6 +437,24 @@ static s32 confirm_hz(void) {
     return 0;
 }
 
+/* where to tell what goes wrong */
+#define BETA_ISSUES "github.com/ez2torta/3rdstrike-dc"
+
+/* before the menu, once: this is not finished */
+static void beta_notice(void) {
+    line(2, "  VERSION BETA", 0xFFE0);
+    line(4, "  Este port todavia se esta probando y", 0xFFFF);
+    line(5, "  puede fallar.", 0xFFFF);
+    line(7, "  Si algo falla, cuentalo en los issues de:", 0xFFFF);
+    line(9, "  " BETA_ISSUES, 0x07FF);
+    line(11, "  Di que paso, con que personajes, y si es", 0xC618);
+    line(12, "  consola (que cable) o emulador.", 0xC618);
+    line(15, "  Aprieta A o Start para seguir.", 0x07E0);
+    while (!(pressed() & (CONT_A | CONT_START))) {
+    }
+    vid_clear(0, 0, 0);
+}
+
 static s32 has_card(void) {
     return maple_enum_type(0, MAPLE_FUNC_MEMCARD) != 0;
 }
@@ -456,6 +474,7 @@ void menu_run(void) {
         setup.best = i;
     }
     pressed();
+    beta_notice();
     for (;;) {
         if (redraw) {
             draw(cursor, note);

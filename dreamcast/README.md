@@ -40,9 +40,18 @@ Los discos quedan en `build/dreamcast/discos/` como `.cdi` (para grabar o emular
 
 Si agregas `sfiii2.zip` o `sfiii.zip` después de haber compilado, corre `dreamcast/build.sh limpiar` y compila de nuevo.
 
+## Versión beta
+
+Esto todavía se está probando. Los problemas se reportan en los issues de
+<https://github.com/ez2torta/3rdstrike-dc>: qué pasó, con qué personajes, y si fue en consola (con qué cable) o en emulador.
+
+## Sin Docker: el builder web
+
+[`web/`](web/README.md) es una página estática que arma el mismo disco en el navegador, a partir de tus zips.
+
 ## Menú inicial
 
-Antes del juego salen los ajustes, en secciones. **L/R** (Z/C en palanca) cambia de sección; también se puede subir hasta la
+Al arrancar sale el aviso de beta (**A** o **Start** para seguir). Antes del juego salen los ajustes, en secciones. **L/R** (Z/C en palanca) cambia de sección; también se puede subir hasta la
 fila de las secciones y usar izquierda/derecha. **Arriba/abajo** elige, **izquierda/derecha** cambia, **Start** juega.
 
 | Sección | Opciones |

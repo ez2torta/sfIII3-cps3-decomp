@@ -57,6 +57,10 @@ static float voice_pos[VOICES]; /* where each voice must be, in samples */
 static float voice_step[VOICES];       /* samples per microsecond */
 static u32 voice_ended;
 static u32 pair_now[2];         /* the fighters of the match */
+/* The samples of the tune that is playing, unless it is a stage's. They are not in the coming match's set, so its layout
+   would push them out while the tune goes on, as it does on the screen before a fight, and notes would be missing until
+   they are read again. They stay until the stage's music begins, or a gate. */
+static u8 tune_has[SAMPLES];
 
 u32 sound_ram_end = SOUND_RAM;  /* the test bench makes it smaller */
 static u32 limit = SOUND_RAM;   /* the end of the part for samples that stay */
@@ -72,6 +76,9 @@ static u32 halves(u32 id) {
 
 static s32 sounding(u32 id) {
     u32 v;
+    if (tune_has[id] && !yield) {
+        return 1;
+    }
     for (v = 0; v < VOICES && !yield; v++) {
         if (key_now >> v & 1 && voice_sample[v] == id) {
             return 1;
@@ -619,10 +626,25 @@ void sound_fighter(u32 group) {
     want_match();
 }
 
+static void tune_keep(u32 code) {
+    u32 i = sound_sets.code[code], end = (&sound_sets.code[code])[1];
+    s32 stage = code >= 4000 || sound_sets.stage[code >> 5] >> (code & 31) & 1;
+    if (i == end && !stage) {          /* an order to the driver, not a tune */
+        return;
+    }
+    memset(tune_has, 0, sizeof(tune_has));
+    for (; !stage && i < end; i++) {
+        tune_has[sound_sets.list[i]] = 1;
+    }
+}
+
 void sound_code(u32 code) {
     u32 i;
     if (code >= 4096) {
         return;
+    }
+    if (MUSIC(code)) {
+        tune_keep(code);
     }
     if (!sound_alone && (code >= 4000 || code < 64 && sound_sets.stage[code >> 5] >> (code & 31) & 1)) {
         want_match();

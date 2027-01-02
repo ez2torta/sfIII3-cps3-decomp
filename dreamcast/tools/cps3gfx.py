@@ -26,6 +26,9 @@ class Gfx:
                     pair[1::2] = z.read(f"sfiii3-simm{simm}.{chip + 1}")
                     rom += pair
         self.rom = bytes(rom)
+        self.lib = None
+        if sys.platform == "emscripten":        # in the browser (../web): there is no compiler, and dec6.js does it
+            return
         so = Path(tempfile.mkdtemp()) / "cps3dec.so"
         subprocess.run(["gcc", "-O2", "-shared", "-fPIC", "-o", so, Path(__file__).with_name("cps3dec.c")], check=True)
         self.lib = ctypes.CDLL(str(so))
@@ -33,8 +36,18 @@ class Gfx:
 
     def dec6(self, src, prep, size):
         """Unpack size bytes; returns (data, source byte offset, compressed length)."""
-        out = ctypes.create_string_buffer(size)
         ofs = (src << 1) - GFX_BASE
+        if self.lib is None:
+            import js
+            if getattr(self, "given", None) is not self.rom:      # mktiles changes it for the other games' stages
+                self.given = self.rom
+                js.dec6Rom(self.rom)
+            data = js.dec6Run(ofs, (prep << 1) - GFX_BASE, size).to_py()
+            used = data[0]
+            if not used:
+                raise ValueError(f"cannot unpack {src:#x}")
+            return bytes(data[1]), ofs, used
+        out = ctypes.create_string_buffer(size)
         used = self.lib.dec6(self.rom, len(self.rom), ofs, (prep << 1) - GFX_BASE, out, size)
         if not used:
             raise ValueError(f"cannot unpack {src:#x}")

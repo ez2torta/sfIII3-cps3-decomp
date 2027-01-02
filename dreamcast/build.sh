@@ -39,7 +39,8 @@ logged() {
 }
 
 if [ "$what" = inner-dc ]; then
-    out=/repo/build/dreamcast
+    out=${OUT:-/repo/build/dreamcast}      # web/hacer.py gives others, and ROMS
+    export OUT="$out"
     log=$out/build.log
     mkdir -p "$out/discos"
     cd /repo/dreamcast/game
